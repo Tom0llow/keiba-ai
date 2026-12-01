@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from itertools import permutations
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pytest
 
+from models.betting.joint_kelly import RaceOutcomeDistribution
 from models.betting.policy import (
     BetCandidate,
     BettingPolicy,
@@ -275,3 +278,143 @@ def test_annual_spending_already_includes_the_race_spending() -> None:
     )
 
     assert (decision.outcome, [bet.stake_yen for bet in decision.bets]) == ("purchased", [500])
+
+
+def test_explicit_independent_sizing_preserves_the_default_decisions() -> None:
+    candidates = [
+        _candidate(horse_number="01"),
+        _candidate(horse_number="02"),
+    ]
+
+    assert decide_races(candidates) == decide_races(candidates, sizing="independent")
+
+
+def test_joint_sizing_scales_to_the_race_and_annual_budget_in_hundred_yen_units() -> None:
+    policy = BettingPolicy(bankroll_yen=1_000_000, annual_budget_yen=5_200)
+    candidates = [
+        _candidate(race_id="2025-1", horse_number="01", probability=0.5, estimated_odds=3.0),
+        _candidate(race_id="2025-1", horse_number="02", probability=0.3, estimated_odds=4.0),
+        _candidate(
+            race_id="2025-2",
+            freeze_at=_at(2025, 2, 1),
+            horse_number="01",
+            probability=0.5,
+            estimated_odds=3.0,
+        ),
+        _candidate(
+            race_id="2025-2",
+            freeze_at=_at(2025, 2, 1),
+            horse_number="02",
+            probability=0.3,
+            estimated_odds=4.0,
+        ),
+    ]
+    distribution = _outcome_distribution((0.5, 0.3, 0.2))
+
+    first, second = decide_races(
+        candidates,
+        policy=policy,
+        sizing="joint",
+        outcome_distributions={"2025-1": distribution, "2025-2": distribution},
+    )
+
+    assert (first.outcome, first.scaled) == ("purchased", True)
+    assert (second.outcome, second.scaled) == ("purchased", True)
+    assert sum(bet.stake_yen for bet in first.bets) <= policy.race_budget_yen
+    assert sum(bet.stake_yen for bet in second.bets) <= 200
+    assert all(
+        bet.stake_yen % policy.unit_yen == 0
+        for decision in (first, second)
+        for bet in decision.bets
+    )
+
+
+def test_joint_sizing_reports_budget_exhausted_below_the_unit_and_after_scaling() -> None:
+    distribution = _outcome_distribution((0.5, 0.3, 0.2))
+    (below_unit,) = decide_races(
+        [_candidate(probability=0.5, estimated_odds=3.0)],
+        sizing="joint",
+        outcome_distributions={"2025010101010101": distribution},
+        race_spent_yen={"2025010101010101": 4_950},
+    )
+    (scaled_to_zero,) = decide_races(
+        [
+            _candidate(horse_number="01", probability=0.5, estimated_odds=3.0),
+            _candidate(horse_number="02", probability=0.3, estimated_odds=4.0),
+        ],
+        sizing="joint",
+        outcome_distributions={"2025010101010101": distribution},
+        race_spent_yen={"2025010101010101": 4_900},
+    )
+
+    assert (below_unit.outcome, below_unit.scaled, below_unit.bets) == (
+        "budget_exhausted",
+        False,
+        (),
+    )
+    assert (scaled_to_zero.outcome, scaled_to_zero.scaled, scaled_to_zero.bets) == (
+        "budget_exhausted",
+        True,
+        (),
+    )
+
+
+def test_joint_sizing_rejects_missing_or_incompatible_outcome_distributions() -> None:
+    distribution = _outcome_distribution((0.5, 0.3, 0.2))
+
+    with pytest.raises(ValueError, match="requires an outcome distribution"):
+        decide_races([_candidate()], sizing="joint")
+    with pytest.raises(ValueError, match="not in the outcome distribution"):
+        decide_races(
+            [_candidate(horse_number="04")],
+            sizing="joint",
+            outcome_distributions={"2025010101010101": distribution},
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        decide_races(
+            [_candidate(probability=0.4)],
+            sizing="joint",
+            outcome_distributions={"2025010101010101": distribution},
+        )
+
+
+def test_joint_sizing_rejects_zero_probability_horse_absent_from_distribution() -> None:
+    distribution = _outcome_distribution((0.5, 0.3, 0.2))
+
+    with pytest.raises(ValueError, match="not in the outcome distribution"):
+        decide_races(
+            [_candidate(horse_number="04", probability=0.0, estimated_odds=100.0)],
+            sizing="joint",
+            outcome_distributions={"2025010101010101": distribution},
+        )
+
+
+def test_joint_sizing_excludes_ineligible_candidates_and_rejects_unknown_sizing() -> None:
+    distribution = _outcome_distribution((0.5, 0.3, 0.2))
+
+    (decision,) = decide_races(
+        [
+            _candidate(horse_number="01", probability=0.5, estimated_odds=2.0),
+            _candidate(horse_number="02", probability=0.3, estimated_odds=1.0),
+        ],
+        sizing="joint",
+        outcome_distributions={"2025010101010101": distribution},
+    )
+
+    assert (decision.outcome, decision.bets) == ("no_eligible_bet", ())
+    with pytest.raises(ValueError, match="sizing"):
+        decide_races([], sizing="unsupported")  # type: ignore[arg-type]
+
+
+def _outcome_distribution(
+    first_probabilities: tuple[float, float, float], *, place_top_n: int = 3
+) -> RaceOutcomeDistribution:
+    trifecta = np.zeros((3, 3, 3))
+    for first, probability in enumerate(first_probabilities):
+        for second, third in permutations(set(range(3)) - {first}):
+            trifecta[first, second, third] = probability / 2.0
+    return RaceOutcomeDistribution(
+        horse_numbers=("01", "02", "03"),
+        trifecta=trifecta,
+        place_top_n=place_top_n,  # type: ignore[arg-type]
+    )

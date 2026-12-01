@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -31,6 +32,7 @@ from make_features.catalog.registry import create_feature_registry
 from make_features.reference_raw import result_boundary
 from models.experiments.betting_backtest import BETS_SCHEMA, RACES_SCHEMA
 from models.probability.market_blend import MAX_TOLERANCE
+from models.probability.plackett_luce import top3_order_probabilities
 from models.serialization.betting_inputs import (
     PL_BLEND_COLUMNS,
     PL_PREDICTION_COLUMNS,
@@ -263,6 +265,32 @@ def _inputs(tmp_path: Path) -> list[str]:
     ]
 
 
+def _joint_inputs(tmp_path: Path) -> list[str]:
+    overrides = _inputs(tmp_path)
+    predictions_path = tmp_path / "pl" / "predictions.parquet"
+    rows = pq.read_table(predictions_path).to_pylist()
+    by_race: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        by_race.setdefault(cast(str, row["race_id"]), []).append(row)
+    for race_rows in by_race.values():
+        ordered = sorted(race_rows, key=lambda row: cast(str, row["horse_id"]))
+        order = top3_order_probabilities([math.log(cast(float, row["p_win"])) for row in ordered])
+        for index, row in enumerate(ordered):
+            trifecta = order.trifecta
+            row["p_top2"] = float(trifecta[index, :, :].sum() + trifecta[:, index, :].sum())
+            row["p_top3"] = float(
+                trifecta[index, :, :].sum()
+                + trifecta[:, index, :].sum()
+                + trifecta[:, :, index].sum()
+            )
+    pq.write_table(pa.Table.from_pylist(rows), predictions_path)
+    digest = hashlib.sha256(predictions_path.read_bytes()).hexdigest()
+    return [
+        f"pl_predictions_sha256={digest}" if value.startswith("pl_predictions_sha256=") else value
+        for value in overrides
+    ]
+
+
 def _invoke(output: Path, overrides: list[str], config_name: str = "measure") -> Result:
     return CliRunner().invoke(
         app,
@@ -299,6 +327,7 @@ def test_backtest_betting_publishes_the_report_and_both_tables(tmp_path: Path) -
     )
     report = json.loads((output / "report.json").read_text(encoding="utf-8"))
     assert report["format"] == "ev_betting_backtest"
+    assert "sizing" not in report["config"]
     counts = report["counts"]
     assert counts["2024"]["no_prediction"]["unattributed"] == 1
     assert counts["2025"]["no_prediction"]["target_outcome"] == 1
@@ -349,6 +378,14 @@ def test_backtest_betting_publishes_the_report_and_both_tables(tmp_path: Path) -
     assert total["receipt_yen"] == sum(races.column("receipt_yen").to_pylist())
     assert report["inputs"]["snapshot"]["snapshot_id"] == SNAPSHOT_ID
     assert set(report["inputs"]["snapshot"]["tables"]) == {RA_TABLE, SE_TABLE, HR_TABLE, O1_TABLE}
+
+
+def test_backtest_betting_records_the_joint_sizing_override(tmp_path: Path) -> None:
+    result = _invoke(tmp_path / "backtest", [*_joint_inputs(tmp_path), "+sizing=joint"])
+
+    assert result.exit_code == 0, result.stderr
+    report = json.loads((tmp_path / "backtest" / "report.json").read_text(encoding="utf-8"))
+    assert report["config"]["sizing"] == "joint"
 
 
 def test_held_reader_returns_only_target_entries_and_checks_the_hash(tmp_path: Path) -> None:
@@ -475,6 +512,7 @@ def test_backtest_betting_rejects_pl_files_that_differ_from_the_pins(
     ("override", "message"),
     [
         ("+unknown=1", "missing or unsupported keys"),
+        ("+sizing=other", "sizing"),
         ("pl_report_sha256=abc", "pl_report_sha256"),
         ("test_years=[2024,2024]", "strictly increasing"),
         ("bet_types=[win,place,quinella]", "bet_types"),
@@ -523,6 +561,23 @@ def test_backtest_config_accepts_the_blend_tolerance_bound() -> None:
     )
 
     assert cast(dict[str, object], config["estimation"])["blend_tolerance"] == MAX_TOLERANCE
+
+
+def test_backtest_config_keeps_sizing_optional() -> None:
+    common = (
+        "processed_root=processed",
+        "pl_evaluation_path=pl",
+        f"pl_predictions_sha256={'a' * 64}",
+        f"pl_report_sha256={'b' * 64}",
+    )
+
+    absent = load_betting_backtest_config(CONFIGS, config_name="measure", overrides=common)
+    joint = load_betting_backtest_config(
+        CONFIGS, config_name="measure", overrides=(*common, "+sizing=joint")
+    )
+
+    assert "sizing" not in absent
+    assert joint["sizing"] == "joint"
 
 
 def test_measure_profile_repeats_the_fixed_adr042_place_settings() -> None:
