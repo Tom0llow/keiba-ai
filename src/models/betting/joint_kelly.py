@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isfinite
+from math import fsum, isfinite
 from numbers import Real
 from typing import Literal
 
@@ -15,6 +15,13 @@ type FloatArray = npt.NDArray[np.float64]
 _KKT_TOLERANCE = 1e-9
 _MIN_WEIGHT = 1e-12
 _MAX_ITERATIONS = 100_000
+_MAX_REFINEMENT_ITERATIONS = 1_000
+_ARMIJO_COEFFICIENT = 1e-4
+_MIN_STEP = 1e-16
+_LSTSQ_RCOND = 1e-15
+_FLOAT_EPSILON = np.finfo(np.float64).eps
+_GROWTH_RESOLUTION_FACTOR = 64.0
+_CASH_BISECTION_STEPS = 200
 
 
 @dataclass(frozen=True)
@@ -117,6 +124,7 @@ def solve_joint_kelly(
     *,
     tolerance: float = _KKT_TOLERANCE,
     max_iterations: int = _MAX_ITERATIONS,
+    max_refinement_iterations: int = _MAX_REFINEMENT_ITERATIONS,
 ) -> FloatArray:
     """Return optimal non-cash fractions for the supplied race bets.
 
@@ -125,12 +133,13 @@ def solve_joint_kelly(
     corresponding outcome. The remaining portfolio fraction is held as cash.
 
     Raises:
-        RuntimeError: If the multiplicative updates do not meet the KKT
-            conditions within ``max_iterations``.
+        RuntimeError: If the multiplicative updates and optional refinement do
+            not meet the KKT conditions within their iteration limits.
         ValueError: If solver settings or payout multipliers are invalid.
     """
     _validate_tolerance(tolerance)
     _validate_max_iterations(max_iterations)
+    _validate_max_refinement_iterations(max_refinement_iterations)
     payouts = _validated_payouts(distribution, payout_multipliers)
     probabilities, asset_payouts = _positive_outcome_assets(distribution, payouts)
     weights = np.full(asset_payouts.shape[1], 1.0 / asset_payouts.shape[1], dtype=np.float64)
@@ -138,14 +147,19 @@ def solve_joint_kelly(
     for _ in range(max_iterations):
         gradients = _asset_gradients(probabilities, asset_payouts, weights)
         updated = weights * gradients
-        updated[updated < _MIN_WEIGHT] = 0.0
-        total = float(np.sum(updated))
-        if total <= 0.0 or not isfinite(total):
-            raise RuntimeError("joint Kelly solver produced invalid portfolio weights")
-        weights = updated / total
+        weights = _normalise_with_safe_pruning(probabilities, asset_payouts, updated)
         if _kkt_satisfied(probabilities, asset_payouts, weights, tolerance):
             return weights[1:].copy()
 
+    refined_weights = _refine_joint_kelly(
+        probabilities,
+        asset_payouts,
+        weights,
+        tolerance=tolerance,
+        max_iterations=max_refinement_iterations,
+    )
+    if refined_weights is not None:
+        return refined_weights[1:].copy()
     raise RuntimeError("joint Kelly solver did not converge within max_iterations")
 
 
@@ -159,17 +173,283 @@ def check_joint_kelly_kkt(
     """Raise ValueError unless the fractions satisfy the joint Kelly KKT conditions."""
     _validate_tolerance(tolerance)
     payouts = _validated_payouts(distribution, payout_multipliers)
-    bet_weights = _validated_bet_fractions(bet_fractions, payouts.shape[-1], tolerance)
+    bet_weights = _validated_bet_fractions(bet_fractions, payouts.shape[-1])
     probabilities, asset_payouts = _positive_outcome_assets(distribution, payouts)
-    cash_weight = 1.0 - float(np.sum(bet_weights))
-    weights = np.concatenate((np.asarray([max(cash_weight, 0.0)]), bet_weights))
+    cash_weight = 1.0 - fsum(float(weight) for weight in bet_weights)
 
-    try:
-        gradients = _asset_gradients(probabilities, asset_payouts, weights)
-    except ValueError as exc:
-        raise ValueError("fractions leave non-positive wealth in an outcome") from exc
-    if not _kkt_satisfied(probabilities, asset_payouts, weights, tolerance, gradients=gradients):
+    if cash_weight < _MIN_WEIGHT:
+        weights = np.concatenate((np.asarray([max(cash_weight, 0.0)]), bet_weights))
+        without_cash = _without_asset_if_safe(asset_payouts, weights, 0)
+        if without_cash is not None and _kkt_satisfied(
+            probabilities, asset_payouts, without_cash, tolerance
+        ):
+            return
+
+    # The cash weight 1 - sum(f) is only known to within the rounding of the
+    # fractions, so accept when the conditions hold for some cash in that interval.
+    rounding = (len(bet_weights) + 1) * _FLOAT_EPSILON
+    result = _kkt_holds_for_some_cash(
+        probabilities,
+        asset_payouts,
+        bet_weights,
+        low=max(cash_weight - rounding, 0.0),
+        high=max(cash_weight + rounding, 0.0),
+        tolerance=tolerance,
+    )
+    if result is None:
+        raise ValueError("fractions leave non-positive wealth in an outcome")
+    if not result:
         raise ValueError("fractions do not satisfy the joint Kelly KKT conditions")
+
+
+def _kkt_holds_for_some_cash(
+    probabilities: FloatArray,
+    payouts: FloatArray,
+    bet_weights: FloatArray,
+    *,
+    low: float,
+    high: float,
+    tolerance: float,
+) -> bool | None:
+    """Return whether KKT holds for some cash in [low, high], or None without positive wealth.
+
+    With the bets fixed, every gradient decreases as cash grows. The upper
+    conditions (g <= 1 + tolerance) therefore hold on an interval [a, high], and the
+    lower conditions of active assets are easiest to meet at its smallest point a.
+    """
+
+    def gradients_at(cash: float) -> FloatArray | None:
+        weights = np.concatenate((np.asarray([cash]), bet_weights))
+        if not _has_positive_wealth(payouts, weights):
+            return None
+        return _asset_gradients(probabilities, payouts, weights)
+
+    def upper_conditions_hold(gradients: FloatArray | None) -> bool:
+        return gradients is not None and bool(np.all(gradients - 1.0 <= tolerance))
+
+    high_gradients = gradients_at(high)
+    if high_gradients is None:
+        return None
+    if not upper_conditions_hold(high_gradients):
+        return False
+    point = low
+    gradients = gradients_at(low)
+    if not upper_conditions_hold(gradients):
+        lower, upper = low, high
+        for _ in range(_CASH_BISECTION_STEPS):
+            middle = (lower + upper) / 2.0
+            if middle in (lower, upper):
+                break
+            if upper_conditions_hold(gradients_at(middle)):
+                upper = middle
+            else:
+                lower = middle
+        point = upper
+        gradients = gradients_at(upper)
+    weights = np.concatenate((np.asarray([point]), bet_weights))
+    return _kkt_satisfied(probabilities, payouts, weights, tolerance, gradients=gradients)
+
+
+def _refine_joint_kelly(
+    probabilities: FloatArray,
+    payouts: FloatArray,
+    weights: FloatArray,
+    *,
+    tolerance: float,
+    max_iterations: int,
+) -> FloatArray | None:
+    # Refinement does not prune: a weight reaches exactly 0 only when a step hits
+    # its bound, so optimal weights below _MIN_WEIGHT stay reachable.
+    for _ in range(max_iterations):
+        gradients = _asset_gradients(probabilities, payouts, weights)
+        if _kkt_satisfied(probabilities, payouts, weights, tolerance, gradients=gradients):
+            return weights
+
+        active = weights > 0.0
+        directions: list[FloatArray] = []
+        if bool(np.all(np.abs(gradients[active] - 1.0) <= tolerance)):
+            inactive_violations = np.flatnonzero((~active) & (gradients > 1.0 + tolerance))
+            directions.append(
+                _toward_asset(
+                    weights, int(inactive_violations[np.argmax(gradients[inactive_violations])])
+                )
+            )
+        else:
+            directions.append(_newton_direction(probabilities, payouts, weights, gradients, active))
+        transfer = _transfer_direction(weights, gradients)
+        if transfer is not None:
+            directions.append(transfer)
+        directions.append(_toward_best_asset(weights, gradients))
+
+        candidate = None
+        for direction in directions:
+            candidate = _line_search(probabilities, payouts, weights, direction, gradients)
+            if candidate is not None:
+                break
+        if candidate is None:
+            return None
+        weights = candidate
+
+    gradients = _asset_gradients(probabilities, payouts, weights)
+    if _kkt_satisfied(probabilities, payouts, weights, tolerance, gradients=gradients):
+        return weights
+    return None
+
+
+def _newton_direction(
+    probabilities: FloatArray,
+    payouts: FloatArray,
+    weights: FloatArray,
+    gradients: FloatArray,
+    active: npt.NDArray[np.bool_],
+) -> FloatArray:
+    # Work in reduced coordinates d = Z y on the simplex: each free active asset i
+    # moves against the largest active weight r (column e_i - e_r), so sum(d) = 0
+    # holds by construction. Symmetric diagonal scaling keeps a tiny required
+    # weight (huge curvature) from swamping the other directions in the solve.
+    active_indices = np.flatnonzero(active)
+    direction = np.zeros_like(weights)
+    if len(active_indices) < 2:
+        return direction
+    reference = int(active_indices[np.argmax(weights[active_indices])])
+    free_indices = active_indices[active_indices != reference]
+    wealth = payouts @ weights
+    relative_payouts = payouts[:, free_indices] - payouts[:, [reference]]
+    curvature = (relative_payouts.T * (probabilities / np.square(wealth))) @ relative_payouts
+    reduced_gradient = gradients[free_indices] - gradients[reference]
+    diagonal = np.diag(curvature)
+    scale = np.ones_like(diagonal)
+    positive_diagonal = diagonal > 0.0
+    scale[positive_diagonal] = 1.0 / np.sqrt(diagonal[positive_diagonal])
+    scaled_curvature = curvature * scale[:, None] * scale[None, :]
+    scaled_step, *_ = np.linalg.lstsq(
+        scaled_curvature, scale * reduced_gradient, rcond=_LSTSQ_RCOND
+    )
+    reduced_step = scale * scaled_step
+    direction[free_indices] = reduced_step
+    direction[reference] = -float(np.sum(reduced_step))
+    return direction
+
+
+def _transfer_direction(weights: FloatArray, gradients: FloatArray) -> FloatArray | None:
+    """Move weight from the active asset with the lowest gradient to the highest-gradient asset.
+
+    It is an ascent direction (g_j - g_k > 0) that does not depend on the
+    curvature, so it still moves when nearly proportional payouts leave the
+    Newton system with a near-null direction.
+    """
+    active_indices = np.flatnonzero(weights > 0.0)
+    source = int(active_indices[np.argmin(gradients[active_indices])])
+    target = int(np.argmax(gradients))
+    if target == source or gradients[target] <= gradients[source]:
+        return None
+    direction = np.zeros_like(weights)
+    direction[target] = 1.0
+    direction[source] = -1.0
+    return direction
+
+
+def _toward_best_asset(weights: FloatArray, gradients: FloatArray) -> FloatArray:
+    return _toward_asset(weights, int(np.argmax(gradients)))
+
+
+def _toward_asset(weights: FloatArray, asset_index: int) -> FloatArray:
+    direction = -weights.copy()
+    direction[asset_index] += 1.0
+    return direction
+
+
+def _line_search(
+    probabilities: FloatArray,
+    payouts: FloatArray,
+    weights: FloatArray,
+    direction: FloatArray,
+    gradients: FloatArray,
+) -> FloatArray | None:
+    directional_derivative = float(np.dot(gradients, direction))
+    if directional_derivative <= 0.0 or not isfinite(directional_derivative):
+        return None
+
+    decreasing_indices = np.flatnonzero(direction < 0.0)
+    blocking_index: int | None = None
+    maximum_step = 1.0
+    if len(decreasing_indices) > 0:
+        ratios = -weights[decreasing_indices] / direction[decreasing_indices]
+        maximum_step = float(np.min(ratios))
+        blocking_index = int(decreasing_indices[np.argmin(ratios)])
+    step = min(1.0, maximum_step)
+    if step < _MIN_STEP:
+        return None
+
+    current_growth = _log_growth(probabilities, payouts, weights)
+    current_residual = _kkt_residual(gradients, weights)
+    resolution = _growth_resolution(current_growth)
+    while step >= _MIN_STEP:
+        candidate_weights = weights + step * direction
+        candidate_weights[candidate_weights < 0.0] = 0.0
+        if blocking_index is not None and step >= maximum_step:
+            candidate_weights[blocking_index] = 0.0
+        candidate = _normalise_portfolio_weights(candidate_weights)
+        if np.array_equal(candidate, weights) or not _has_positive_wealth(payouts, candidate):
+            step /= 2.0
+            continue
+        gain = _log_growth(probabilities, payouts, candidate) - current_growth
+        # A gain above the float resolution of G must also meet Armijo. A gain
+        # within rounding noise counts only if the KKT residual strictly drops.
+        if gain > resolution and gain >= _ARMIJO_COEFFICIENT * step * directional_derivative:
+            return candidate
+        if gain >= -resolution:
+            candidate_gradients = _asset_gradients(probabilities, payouts, candidate)
+            if _kkt_residual(candidate_gradients, candidate) < current_residual:
+                return candidate
+        step /= 2.0
+    return None
+
+
+def _normalise_with_safe_pruning(
+    probabilities: FloatArray, payouts: FloatArray, weights: FloatArray
+) -> FloatArray:
+    del probabilities
+    normalised = _normalise_portfolio_weights(weights)
+    subthreshold = np.flatnonzero(normalised < _MIN_WEIGHT)
+    for asset_index in subthreshold[np.argsort(normalised[subthreshold], kind="stable")]:
+        if normalised[asset_index] >= _MIN_WEIGHT:
+            continue
+        pruned = _without_asset_if_safe(payouts, normalised, int(asset_index))
+        if pruned is not None:
+            normalised = pruned
+    return normalised
+
+
+def _normalise_portfolio_weights(weights: FloatArray) -> FloatArray:
+    total = float(np.sum(weights))
+    if total <= 0.0 or not isfinite(total):
+        raise RuntimeError("joint Kelly solver produced invalid portfolio weights")
+    return weights / total
+
+
+def _without_asset_if_safe(
+    payouts: FloatArray, weights: FloatArray, asset_index: int
+) -> FloatArray | None:
+    candidate = weights.copy()
+    candidate[asset_index] = 0.0
+    try:
+        candidate = _normalise_portfolio_weights(candidate)
+    except RuntimeError:
+        return None
+    return candidate if _has_positive_wealth(payouts, candidate) else None
+
+
+def _has_positive_wealth(payouts: FloatArray, weights: FloatArray) -> bool:
+    wealth = payouts @ weights
+    return bool(np.all(np.isfinite(wealth)) and np.all(wealth > 0.0))
+
+
+def _log_growth(probabilities: FloatArray, payouts: FloatArray, weights: FloatArray) -> float:
+    wealth = payouts @ weights
+    if np.any(wealth <= 0.0) or not np.all(np.isfinite(wealth)):
+        return float("-inf")
+    return float(np.sum(probabilities * np.log(wealth)))
 
 
 def _validated_payouts(
@@ -193,6 +473,7 @@ def _positive_outcome_assets(
     all_probabilities = distribution.trifecta.reshape(-1)
     positive = all_probabilities > 0.0
     probabilities = all_probabilities[positive]
+    probabilities /= float(np.sum(probabilities))
     bet_payouts = payouts.reshape(-1, payouts.shape[-1])[positive]
     cash_payouts = np.ones((len(probabilities), 1), dtype=np.float64)
     return probabilities, np.concatenate((cash_payouts, bet_payouts), axis=1)
@@ -225,9 +506,18 @@ def _kkt_satisfied(
     )
 
 
-def _validated_bet_fractions(
-    bet_fractions: npt.ArrayLike, count: int, tolerance: float
-) -> FloatArray:
+def _kkt_residual(gradients: FloatArray, weights: FloatArray) -> float:
+    active = weights > 0.0
+    active_residual = float(np.max(np.abs(gradients[active] - 1.0)))
+    inactive_residual = float(np.max(np.maximum(gradients[~active] - 1.0, 0.0), initial=0.0))
+    return max(active_residual, inactive_residual)
+
+
+def _growth_resolution(growth: float) -> float:
+    return _GROWTH_RESOLUTION_FACTOR * _FLOAT_EPSILON * max(1.0, abs(growth))
+
+
+def _validated_bet_fractions(bet_fractions: npt.ArrayLike, count: int) -> FloatArray:
     try:
         fractions = np.asarray(bet_fractions, dtype=np.float64)
     except (TypeError, ValueError) as exc:
@@ -236,7 +526,7 @@ def _validated_bet_fractions(
         raise ValueError("bet_fractions must have one fraction for each bet")
     if not np.all(np.isfinite(fractions)) or np.any(fractions < 0.0):
         raise ValueError("bet_fractions must be finite and non-negative")
-    if float(np.sum(fractions)) > 1.0 + tolerance:
+    if fsum(float(fraction) for fraction in fractions) > 1.0 + (count + 1) * _FLOAT_EPSILON:
         raise ValueError("bet_fractions must sum to at most one")
     return fractions
 
@@ -277,6 +567,17 @@ def _validate_tolerance(value: float) -> None:
 def _validate_max_iterations(value: int) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_ITERATIONS:
         raise ValueError(f"max_iterations must be between 1 and {_MAX_ITERATIONS}")
+
+
+def _validate_max_refinement_iterations(value: int) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 0 <= value <= _MAX_REFINEMENT_ITERATIONS
+    ):
+        raise ValueError(
+            f"max_refinement_iterations must be between 0 and {_MAX_REFINEMENT_ITERATIONS}"
+        )
 
 
 __all__ = [

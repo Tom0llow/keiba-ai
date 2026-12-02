@@ -363,7 +363,7 @@ ADR-043の購入方策のバックテストは、ADR-035のPLの評価の予測�
 | evaluation/betting_metrics.py | 暦年と全test年の購入額・受取額・回収率・収支・的中率・最大ドローダウン・最大連敗・レースごとの累積収支、購入レースを単位とするbootstrapの回収率の区間、券種別の集計。 |
 | serialization/betting_inputs.py | PLの予測の検査（候補用の投影は`finish_position`を読まない、確率の範囲・順序・レース内の和）、ADR-044の合成の当てはめ用の投影と年ごとのレース・除外の数への整形、`card_entrants`による馬番の対応、ADR-042と同じ規則のfreezeのO1の単勝・`place_mid`・`OddsLow`・`OddsHigh`の気配。 |
 | betting/methods.py | ADR-044の4方法の名前と順序、ADR-044決定4の方法の選択（比較の年、定額の回収率の整数での比較、同点・0円・使えない方法の規則）。標準ライブラリだけ、I/Oなし。 |
-| betting/joint_kelly.py | ADR-053の1レースの同時ケリーの割合、現金を含む資産の期待対数資産、`RaceOutcomeDistribution`の入力検査とKKTの検査。I/Oなし。NumPyだけを使う。 |
+| betting/joint_kelly.py | ADR-053の1レースの同時ケリーの割合、現金を含む資産の期待対数資産、`RaceOutcomeDistribution`の入力検査とKKTの検査、確率の正規化、Coverの乗法更新と資産ごとの安全な低重みの除外、未収束時の除外しない有効集合Newton精密化（単体上の縮約座標、実際の進捗またはKKT残差の低下を確認する歩幅探索、移転方向）、`1 − Σ f`の丸めの範囲で現金を探すKKT検査。I/Oなし。NumPyだけを使う。 |
 | experiments/betting_backtest.py | test年ごとに、その年より前のデータだけで複勝の補正（`place_mid`と幅の帯ごと）とPLと市場の合成を当てはめ（当てはめ・確率・候補は公開名の関数で、ADR-045の成果物と購入案が共有する）、4方法の候補・定額の評価・方策の適用と精算、前の年の重賞の定額の回収率による方法の選択、予測・出走表・O1の馬の集合と単勝オッズの一致の検査（違反は保留）、`joint`で最終勝率からPLの3着までの分布を作り候補確率と周辺確率の一貫性を検査、件数、`report.json`（version 2）の内容と`bets.parquet`・`races.parquet`のschema。I/Oなし。 |
 
 datamartの保留の理由は、make_datamart/tables/reference.pyの`read_reference_datamart_target_holds`が、manifestと`held_races.json`の
