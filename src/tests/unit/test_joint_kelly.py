@@ -295,6 +295,64 @@ def test_refinement_moves_weight_off_a_nearly_proportional_copy(relative_gap: fl
     check_joint_kelly_kkt(distribution, payouts, fractions)
 
 
+@pytest.mark.parametrize("max_iterations", [1, 2, 5, 20, 50, 100])
+def test_refinement_gives_tied_horses_equal_optimal_fractions(max_iterations: int) -> None:
+    win_probabilities = np.array((0.0248, 0.1905, 0.1905, 0.0476, 0.0998, 0.4266, 0.0202))
+    distribution = _distribution_from_win_probabilities(
+        tuple(float(value) for value in win_probabilities / win_probabilities.sum())
+    )
+    payouts = outcome_payout_multipliers(
+        distribution,
+        horse_numbers=("02", "03", "04", "02", "03"),
+        top_ns=(1, 1, 2, 2, 2),
+        payout_multipliers=(7.9, 7.9, 13.0, 2.4, 2.4),
+    )
+
+    fractions = solve_joint_kelly(distribution, payouts, max_iterations=max_iterations)
+
+    check_joint_kelly_kkt(distribution, payouts, fractions)
+    assert fractions[0] == pytest.approx(fractions[1], abs=1e-9)
+    assert fractions[3] == pytest.approx(fractions[4], abs=1e-9)
+
+
+def test_refinement_removes_a_weight_residue_below_the_minimum_step() -> None:
+    win_probabilities = np.array((0.0387, 0.09, 0.09, 0.0667, 0.3957, 0.1224, 0.1965))
+    distribution = _distribution_from_win_probabilities(
+        tuple(float(value) for value in win_probabilities / win_probabilities.sum())
+    )
+    payouts = outcome_payout_multipliers(
+        distribution,
+        horse_numbers=("02", "03", "04", "02", "03"),
+        top_ns=(1, 1, 1, 2, 2),
+        payout_multipliers=(16.3, 16.3, 23.0, 5.3, 5.3),
+    )
+
+    fractions = solve_joint_kelly(distribution, payouts, max_iterations=100)
+
+    check_joint_kelly_kkt(distribution, payouts, fractions)
+    assert fractions[0] == pytest.approx(fractions[1], abs=1e-9)
+    assert fractions[3] == pytest.approx(fractions[4], abs=1e-9)
+
+
+def test_refinement_removes_residues_of_symmetric_horses_one_at_a_time() -> None:
+    win_probabilities = np.array((0.237351, 0.217881, 0.217881, 0.217881, 0.053954, 0.055051))
+    distribution = _distribution_from_win_probabilities(
+        tuple(float(value) for value in win_probabilities / win_probabilities.sum())
+    )
+    payouts = outcome_payout_multipliers(
+        distribution,
+        horse_numbers=("04", "05", "05", "01", "03", "03", "04", "06", "01", "02", "02"),
+        top_ns=(1, 1, 2, 2, 2, 1, 2, 1, 1, 1, 2),
+        payout_multipliers=(6.7, 22.1, 10.2, 2.6, 3.0, 6.7, 3.0, 25.2, 5.2, 6.7, 3.0),
+    )
+
+    fractions = solve_joint_kelly(distribution, payouts, max_iterations=200)
+
+    check_joint_kelly_kkt(distribution, payouts, fractions)
+    assert fractions[0] == pytest.approx(fractions[5], abs=1e-9)
+    assert fractions[0] == pytest.approx(fractions[9], abs=1e-9)
+
+
 def test_refinement_skips_candidates_without_positive_wealth() -> None:
     rare_uncovered_probability = 1e-14
     distribution = _distribution(
@@ -369,8 +427,9 @@ def test_kkt_check_treats_safe_sub_ulp_cash_as_zero() -> None:
         top_ns=(1, 1, 1),
         payout_multipliers=(4.0, 4.0, 4.0),
     )
-    fractions = solve_joint_kelly(distribution, payouts)
-    almost_full = fractions.copy()
+    # The optimum stakes each horse in proportion to its probability and keeps
+    # no cash; literal fractions keep the sub-ulp cash independent of solver rounding.
+    almost_full = np.array((1 / 3, 1 / 3, 1 / 3))
     almost_full[0] = np.nextafter(almost_full[0], 0.0)
 
     assert float(np.sum(almost_full)) < 1.0

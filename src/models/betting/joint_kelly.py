@@ -22,6 +22,7 @@ _LSTSQ_RCOND = 1e-15
 _FLOAT_EPSILON = np.finfo(np.float64).eps
 _GROWTH_RESOLUTION_FACTOR = 64.0
 _CASH_BISECTION_STEPS = 200
+_STEP_BOUND_TIE_FACTOR = 8.0
 
 
 @dataclass(frozen=True)
@@ -371,39 +372,71 @@ def _line_search(
         return None
 
     decreasing_indices = np.flatnonzero(direction < 0.0)
-    blocking_index: int | None = None
+    blocking_indices = np.empty(0, dtype=np.intp)
     maximum_step = 1.0
     if len(decreasing_indices) > 0:
         ratios = -weights[decreasing_indices] / direction[decreasing_indices]
         maximum_step = float(np.min(ratios))
-        blocking_index = int(decreasing_indices[np.argmin(ratios)])
+        # Every weight whose bound ties the minimum within rounding reaches 0
+        # together; a weight left at a rounding residue would take extra
+        # refinement steps to remove.
+        tie_limit = maximum_step * (1.0 + _STEP_BOUND_TIE_FACTOR * _FLOAT_EPSILON)
+        blocking_indices = decreasing_indices[ratios <= tie_limit]
+    # The step to the bound is always tried once, even below _MIN_STEP, so a
+    # rounding residue of a weight can still be moved to exactly 0.
     step = min(1.0, maximum_step)
-    if step < _MIN_STEP:
+    if step <= 0.0:
         return None
 
     current_growth = _log_growth(probabilities, payouts, weights)
     current_residual = _kkt_residual(gradients, weights)
     resolution = _growth_resolution(current_growth)
-    while step >= _MIN_STEP:
+    while step == maximum_step or step >= _MIN_STEP:
         candidate_weights = weights + step * direction
         candidate_weights[candidate_weights < 0.0] = 0.0
-        if blocking_index is not None and step >= maximum_step:
-            candidate_weights[blocking_index] = 0.0
+        if step >= maximum_step:
+            candidate_weights[blocking_indices] = 0.0
         candidate = _normalise_portfolio_weights(candidate_weights)
         if np.array_equal(candidate, weights) or not _has_positive_wealth(payouts, candidate):
             step /= 2.0
             continue
         gain = _log_growth(probabilities, payouts, candidate) - current_growth
-        # A gain above the float resolution of G must also meet Armijo. A gain
-        # within rounding noise counts only if the KKT residual strictly drops.
+        # A gain above the float resolution of G is accepted when it meets
+        # Armijo. Any gain not below minus the resolution is also accepted when
+        # the KKT residual strictly drops, or when the step only removes assets
+        # whose gradient stays below 1 before and after. Such a step strictly
+        # shrinks the active set, but later steps may add an asset back, so
+        # max_refinement_iterations bounds refinement. The residual alone misses
+        # that progress when two removable residues share the largest gap.
         if gain > resolution and gain >= _ARMIJO_COEFFICIENT * step * directional_derivative:
             return candidate
         if gain >= -resolution:
             candidate_gradients = _asset_gradients(probabilities, payouts, candidate)
             if _kkt_residual(candidate_gradients, candidate) < current_residual:
                 return candidate
+            if _only_removes_assets_below_unit_gradient(
+                weights, candidate, gradients, candidate_gradients
+            ):
+                return candidate
         step /= 2.0
     return None
+
+
+def _only_removes_assets_below_unit_gradient(
+    weights: FloatArray,
+    candidate: FloatArray,
+    gradients: FloatArray,
+    candidate_gradients: FloatArray,
+) -> bool:
+    active = weights > 0.0
+    candidate_active = candidate > 0.0
+    removed = active & ~candidate_active
+    return bool(
+        np.any(removed)
+        and not np.any(candidate_active & ~active)
+        and np.all(gradients[removed] < 1.0)
+        and np.all(candidate_gradients[removed] < 1.0)
+    )
 
 
 def _normalise_with_safe_pruning(
