@@ -738,7 +738,9 @@ uv run python src/main.py model evaluate-final-odds --config-name measure --over
 単勝・複勝のオッズから、計測の前に固定した方策で平地重賞の単勝・複勝を仮想購入し、確定の払戻で精算して暦年ごとに報告する
 （[ADR-043](docs/decisions/ADR-043-fix-an-expected-value-win-and-place-policy-and-backtest-graded-races.md)）。複勝のオッズはADR-042の補正を当てる。システムは購入を実行しない。
 確率とオッズの推定は、PLのまま・PLと市場の合成と、`place_mid`の補正・幅の帯ごとの補正の4通りを年ごとに評価し、test年ごとに
-その年より前の重賞の定額の回収率で方法を選ぶ（[ADR-044](docs/decisions/ADR-044-select-a-selection-bias-estimate-each-year-from-earlier-graded-flat-results.md)）。
+その年より前の重賞の定額の回収率で方法を選ぶ（[ADR-044](docs/decisions/ADR-044-select-a-selection-bias-estimate-each-year-from-earlier-graded-flat-results.md)）。金額配分は
+省略時は独立ケリーで、`--override +sizing=joint`を指定すると同じレースの候補を同時ケリーで配分する（[ADR-053](docs/decisions/ADR-053-add-joint-kelly-sizing-to-betting-backtests.md)）。
+`model fit-betting-estimator`は`joint`のreportを拒否し、当日の購入案は独立ケリーのままとする。
 
 ```powershell
 uv run python src/main.py model backtest-betting --config-name measure --override processed_root=data/processed --override pl_evaluation_path=<PLの評価の出力> --override pl_predictions_sha256=<SHA-256> --override pl_report_sha256=<SHA-256> --output output/ev-betting-backtest-2016-2025

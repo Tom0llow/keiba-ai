@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pyarrow as pa
 import pytest
 
+from models.betting.joint_kelly import outcome_probability
 from models.betting.policy import BetCandidate, BettingPolicy
 from models.experiments import betting_backtest as backtest
 from models.experiments.betting_backtest import (
@@ -36,6 +37,7 @@ from models.probability.market_blend import (
     blend_probabilities,
     market_log_probabilities,
 )
+from models.probability.plackett_luce import top3_order_probabilities
 from models.serialization.betting_inputs import BlendTraining, freeze_quotes, race_predictions
 from models.serialization.final_odds_observations import HitObservation
 from tests.betting_fixtures import hr_row, o1_row, prediction_rows, ra_row, race_id, se_rows
@@ -143,6 +145,30 @@ def _scenario(
     )
 
 
+def _pl_consistent_prediction_rows(test_years: Sequence[int]) -> list[dict[str, object]]:
+    rows = [
+        dict(row)
+        for year in test_years
+        for race in scenario_race_ids(year)
+        for row in prediction_rows(race)
+    ]
+    by_race: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        by_race.setdefault(cast(str, row["race_id"]), []).append(row)
+    for race_rows in by_race.values():
+        ordered = sorted(race_rows, key=lambda row: cast(str, row["horse_id"]))
+        order = top3_order_probabilities([math.log(cast(float, row["p_win"])) for row in ordered])
+        for index, row in enumerate(ordered):
+            trifecta = order.trifecta
+            row["p_top2"] = float(trifecta[index, :, :].sum() + trifecta[:, index, :].sum())
+            row["p_top3"] = float(
+                trifecta[index, :, :].sum()
+                + trifecta[:, index, :].sum()
+                + trifecta[:, :, index].sum()
+            )
+    return rows
+
+
 def _mapping(value: object) -> Mapping[str, object]:
     return cast(Mapping[str, object], value)
 
@@ -183,6 +209,86 @@ def test_the_current_method_reproduces_the_frozen_adr043_result() -> None:
         for row in result.races
     ] == expected["races"]
     assert {row["method"] for row in result.bets} == {"pl_mid"}
+
+
+def test_joint_sizing_preserves_flat_selection_and_uses_eligible_candidates() -> None:
+    predictions = _pl_consistent_prediction_rows((2024, 2025))
+    independent = _scenario(predictions=predictions)
+    explicit_independent = _scenario(
+        settings=_settings((2024, 2025), sizing="independent"), predictions=predictions
+    )
+    joint = _scenario(settings=_settings((2024, 2025), sizing="joint"), predictions=predictions)
+
+    assert explicit_independent == independent
+    assert joint.report["selection"] == independent.report["selection"]
+    for method in METHODS:
+        for year in (2024, 2025):
+            assert (
+                _method_year(joint, method, year)["flat"]
+                == _method_year(independent, method, year)["flat"]
+            )
+    for row in joint.bets:
+        expected_return = row["expected_return"]
+        estimated_odds = row["estimated_odds"]
+        assert isinstance(expected_return, float)
+        assert isinstance(estimated_odds, float)
+        assert expected_return >= 1.10
+        assert estimated_odds > 1.0
+
+
+def test_joint_sizing_keeps_a_zero_win_probability_horse_in_the_distribution() -> None:
+    rows = _pl_consistent_prediction_rows((2024, 2025))
+    race = scenario_race_ids(2025)[0]
+    race_rows = sorted(
+        (row for row in rows if row["race_id"] == race), key=lambda row: cast(str, row["horse_id"])
+    )
+    zero, *positive = race_rows
+    total = sum(cast(float, row["p_win"]) for row in positive)
+    for row in positive:
+        row["p_win"] = cast(float, row["p_win"]) / total
+    order = top3_order_probabilities([math.log(cast(float, row["p_win"])) for row in positive])
+    for index, row in enumerate(positive):
+        trifecta = order.trifecta
+        row["p_top2"] = float(trifecta[index, :, :].sum() + trifecta[:, index, :].sum())
+        row["p_top3"] = float(
+            trifecta[index, :, :].sum() + trifecta[:, index, :].sum() + trifecta[:, :, index].sum()
+        )
+    zero["p_win"] = zero["p_top2"] = zero["p_top3"] = 0.0
+
+    result = _scenario(settings=_settings((2024, 2025), sizing="joint"), predictions=rows)
+
+    assert not any(
+        row["test_year"] == 2025 and row["race_id"] == race and row["horse_number"] == "01"
+        for row in result.bets
+    )
+
+
+def test_race_outcome_distribution_assigns_zero_probability_to_zero_win_horse() -> None:
+    distribution = backtest._race_outcome_distribution(
+        "2025010101010101",
+        {
+            "01": (0.0, 0.0, 0.0),
+            "02": (0.5, 0.8, 0.9),
+            "03": (0.3, 0.6, 0.8),
+            "04": (0.2, 0.4, 0.7),
+        },
+    )
+
+    assert distribution.horse_numbers == ("01", "02", "03", "04")
+    assert outcome_probability(distribution, "01", top_n=3) == 0.0
+
+
+def test_race_outcome_distribution_requires_three_positive_win_probabilities() -> None:
+    with pytest.raises(ValueError, match="at least three positive win probabilities"):
+        backtest._race_outcome_distribution(
+            "2025010101010101",
+            {
+                "01": (0.0, 0.0, 0.0),
+                "02": (0.0, 0.0, 0.0),
+                "03": (0.6, 0.9, 1.0),
+                "04": (0.4, 0.8, 1.0),
+            },
+        )
 
 
 def test_the_first_year_has_no_blend_and_its_methods_are_unavailable() -> None:
