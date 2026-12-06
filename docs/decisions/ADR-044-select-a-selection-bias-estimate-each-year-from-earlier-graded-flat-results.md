@@ -238,3 +238,4 @@ ADR-043のversion 1の実装へ戻す（このADRの変更を取り消す）。
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-11-17 | Accepted | GATE 1で人間が候補・選択の規則・ローリングの選択を決め、実データで評価した |
+| 2026-12-01 | Accepted | [ADR-053](ADR-053-add-joint-kelly-sizing-to-betting-backtests.md)が、年ごとの方法の選択を変えず、選択後の金額配分を同時ケリーで比較する任意の計測を加えた（#123） |

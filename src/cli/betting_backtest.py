@@ -262,6 +262,8 @@ def model_fit_betting_estimator(
         if not isinstance(report, dict):
             raise ValueError("backtest report must be a JSON object")
         config = validate_betting_backtest_config(report.get("config"))
+        if config.get("sizing", "independent") != "independent":
+            raise ValueError("fit-betting-estimator requires independent sizing")
         settings = _settings(config)
         # Fail before any row is read when the artifact could not store the bands.
         require_storable_width_bands(settings.place_width_bands)
@@ -379,7 +381,7 @@ def _backtest_inputs(value: object, config: Mapping[str, object]) -> dict[str, o
 
 
 def _settings(config: Mapping[str, object]) -> BettingBacktestSettings:
-    from models.betting.policy import BettingPolicy
+    from models.betting.policy import BettingPolicy, Sizing
     from models.experiments.betting_backtest import BettingBacktestSettings
 
     policy = cast(dict[str, object], config["policy"])
@@ -411,6 +413,7 @@ def _settings(config: Mapping[str, object]) -> BettingBacktestSettings:
         place_width_bands=tuple(
             float(v) for v in cast(list[float], estimation["place_width_bands"])
         ),
+        sizing=cast(Sizing, config.get("sizing", "independent")),
     )
 
 

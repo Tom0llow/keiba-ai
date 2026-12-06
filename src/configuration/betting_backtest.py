@@ -25,6 +25,7 @@ _KEYS = {
     "bootstrap",
     "estimation",
 }
+_OPTIONAL_KEYS = {"sizing"}
 _POLICY_KEYS = {
     "min_expected_return",
     "kelly_fraction",
@@ -72,7 +73,7 @@ def validate_betting_backtest_config(raw: object) -> dict[str, object]:
     The race-day estimator (ADR-045) applies the same checks to the ``config`` that a
     backtest report records.
     """
-    if not isinstance(raw, dict) or set(raw) != _KEYS:
+    if not isinstance(raw, dict) or not _KEYS <= set(raw) <= _KEYS | _OPTIONAL_KEYS:
         raise ValueError("betting backtest config has missing or unsupported keys")
     values = cast(dict[str, object], raw)
     for name in ("processed_root", "pl_evaluation_path", "pl_variant"):
@@ -94,6 +95,8 @@ def validate_betting_backtest_config(raw: object) -> dict[str, object]:
     _final_odds(values["final_odds"], years[0])
     _bootstrap(values["bootstrap"])
     _estimation(values["estimation"])
+    if "sizing" in values and values["sizing"] not in ("independent", "joint"):
+        raise ValueError("sizing must be 'independent' or 'joint'")
     return values
 
 

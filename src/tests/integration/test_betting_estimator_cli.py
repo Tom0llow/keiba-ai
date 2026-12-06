@@ -211,6 +211,19 @@ def test_width_bands_the_artifact_cannot_store_fail_before_reading(tmp_path: Pat
     assert not (tmp_path / "estimator").exists()
 
 
+def test_joint_sizing_report_is_rejected_before_reading(tmp_path: Path) -> None:
+    backtest, _ = _backtest(tmp_path)
+    sha256 = _rewrite_report(backtest, lambda report: report["config"].update(sizing="joint"))
+
+    with patch.object(FixedSnapshot, "__init__", side_effect=AssertionError("read")) as opened:
+        result = _fit(tmp_path, tmp_path / "estimator", backtest=backtest, sha256=sha256)
+
+    opened.assert_not_called()
+    assert result.exit_code == 1
+    assert "requires independent sizing" in result.stderr
+    assert not (tmp_path / "estimator").exists()
+
+
 def test_a_wrong_pin_publishes_nothing(tmp_path: Path) -> None:
     backtest, sha256 = _backtest(tmp_path)
 

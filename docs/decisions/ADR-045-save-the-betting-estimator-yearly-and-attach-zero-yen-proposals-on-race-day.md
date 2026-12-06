@@ -206,3 +206,4 @@ Reason not selected: 人間が単勝・複勝だけを選んだ。
 | --- | --- | --- |
 | 2026-11-17 | Accepted | GATE 1で人間が方法の延長・0円の提示・券種・常駐CLIを決め、2026年の成果物と2026-11-15の再生で確かめた |
 | 2026-11-18 | Accepted | ADR-046が実購入額の台帳による上限と`ev_race_proposal` format_version 2で決定4・5の一部を改めた（人間の承認、#56） |
+| 2026-12-01 | Accepted | [ADR-053](ADR-053-add-joint-kelly-sizing-to-betting-backtests.md)が、`joint`のreportを`model fit-betting-estimator`が拒否し、当日の購入案を独立の方策に限定することを加えた（#123） |
