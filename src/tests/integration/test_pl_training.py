@@ -248,6 +248,10 @@ def test_variant_columns_reject_unknown_or_all_excluded_columns(
         ({"temperature_bounds": (0.0, 20.0)}, "temperature_bounds"),
         ({"variant": PLVariant("", ())}, "variant name"),
         ({"variant": PLVariant("dup", ("noise", "noise"))}, "unique"),
+        (
+            {"variant": PLVariant("all_columns", temperature_mode="per_stage")},
+            "temperature_mode single",
+        ),
     ],
 )
 def test_final_settings_reject_invalid_values(changes: dict[str, object], message: str) -> None:

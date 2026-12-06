@@ -1,0 +1,13 @@
+defaults:
+  - measure
+  - _self_
+# Stage-3 comparison (ADR-054, ADR-055): train from 2006, test 2021-2025, one temperature versus
+# one temperature per finishing stage on the same 36 columns. Run with lightgbm.seed 0 and 1.
+# Pass processed_root, datamart_path and datamart_manifest_sha256 with --override.
+test_years: [2021, 2022, 2023, 2024, 2025]
+variants:
+  - name: all_columns
+    excluded_columns: []
+  - name: all_columns_stage_temperatures
+    excluded_columns: []
+    temperature_mode: per_stage

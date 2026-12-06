@@ -1,0 +1,8 @@
+defaults:
+  - compare
+  - _self_
+# Stage A of ADR-054 for ADR-055: per-stage temperatures (candidate) against one temperature
+# (baseline) in a stage_temperatures evaluation. Pass the evaluation and its hashes with --override.
+comparisons:
+  - candidate: all_columns_stage_temperatures
+    baseline: all_columns

@@ -19,6 +19,7 @@ from models.evaluation.probability_metrics import (
 from models.probability.plackett_luce import (
     MarginalProbabilities,
     RaceLayout,
+    StageTemperatures,
     top3_marginal_probabilities,
 )
 from models.serialization.race_subsets import JRA_FLAT_GRADED_STAKES_V1
@@ -31,6 +32,7 @@ from models.serialization.residual_segments import (
 type BoolArray = npt.NDArray[np.bool_]
 type FloatArray = npt.NDArray[np.float64]
 type IntArray = npt.NDArray[np.int64]
+type Temperature = float | StageTemperatures
 
 _LOSS_METRICS = (
     "winner_log_loss",
@@ -54,6 +56,11 @@ _REQUIRED_PREDICTION_TYPES = {
     "p_top3": pa.float64(),
     "in_jra_flat_graded_stakes": pa.bool_(),
 }
+_STAGE_TEMPERATURE_COLUMNS = (
+    "stage1_temperature",
+    "stage2_temperature",
+    "stage3_temperature",
+)
 _PROBABILITY_TOLERANCE = 1e-9
 _RESIDUAL_ZERO_TOLERANCE = 1e-12
 _RESIDUAL_DEFINITION = {
@@ -148,7 +155,7 @@ def normalize_pl_predictions(predictions: pa.Table) -> NormalizedPredictions:
     Rows are paired by ``(test_year, race_id, horse_id)`` rather than their
     source order. The function rejects duplicate keys, variant-label drift,
     fold temperatures that are not constant, and stored probabilities that do
-    not reproduce from score and temperature.
+    not reproduce from score and the selected temperature mode.
     """
     _validate_prediction_schema(predictions)
     variant_names = _variant_names(predictions)
@@ -239,6 +246,17 @@ def _validate_prediction_schema(predictions: pa.Table) -> None:
             raise ValueError(f"predictions column {name!r} has an unexpected type")
         if predictions[name].null_count:
             raise ValueError(f"predictions column {name!r} must not contain nulls")
+    present_stage_columns = [
+        name for name in _STAGE_TEMPERATURE_COLUMNS if name in predictions.schema.names
+    ]
+    if present_stage_columns and len(present_stage_columns) != len(_STAGE_TEMPERATURE_COLUMNS):
+        raise ValueError("predictions must contain all stage temperature columns or none")
+    for name in present_stage_columns:
+        field = predictions.schema.field(name)
+        if not field.type.equals(pa.float64()):
+            raise ValueError(f"predictions column {name!r} has an unexpected type")
+        if predictions[name].null_count:
+            raise ValueError(f"predictions column {name!r} must not contain nulls")
 
 
 def _variant_names(predictions: pa.Table) -> tuple[str, ...]:
@@ -254,7 +272,10 @@ def _normalize_variant(predictions: pa.Table, name: str) -> NormalizedVariantPre
     ordered = predictions.sort_by(
         [("test_year", "ascending"), ("race_id", "ascending"), ("horse_id", "ascending")]
     )
-    payload = ordered.select(list(_REQUIRED_PREDICTION_TYPES)).to_pydict()
+    names = list(_REQUIRED_PREDICTION_TYPES)
+    if _has_stage_temperature_columns(ordered):
+        names.extend(_STAGE_TEMPERATURE_COLUMNS)
+    payload = ordered.select(names).to_pydict()
     test_years = _int_values(payload, "test_year", positive=True)
     race_ids = _string_values(payload, "race_id")
     horse_ids = _string_values(payload, "horse_id")
@@ -278,7 +299,20 @@ def _normalize_variant(predictions: pa.Table, name: str) -> NormalizedVariantPre
     race_test_years = test_years[race_starts]
     race_id_values = tuple(race_ids[index] for index in race_starts)
     race_flags = _race_flags(graded_rows, race_starts)
-    temperatures_by_year = _temperatures_by_year(test_years, temperatures)
+    # ADR-052: the single temperature stays constant per year even when stage columns exist.
+    single_temperatures = _temperatures_by_year(test_years, temperatures)
+    temperatures_by_year: Mapping[int, Temperature]
+    if _has_stage_temperature_columns(ordered):
+        temperatures_by_year = _stage_temperatures_by_year(
+            test_years,
+            (
+                _positive_float_values(payload, "stage1_temperature"),
+                _positive_float_values(payload, "stage2_temperature"),
+                _positive_float_values(payload, "stage3_temperature"),
+            ),
+        )
+    else:
+        temperatures_by_year = single_temperatures
     marginals, metrics, by_year = _recompute_values(
         scores,
         finish_positions,
@@ -405,12 +439,34 @@ def _temperatures_by_year(test_years: IntArray, temperatures: FloatArray) -> dic
     return result
 
 
+def _has_stage_temperature_columns(predictions: pa.Table) -> bool:
+    """Return whether a validated prediction table has all stage temperatures."""
+    return all(name in predictions.schema.names for name in _STAGE_TEMPERATURE_COLUMNS)
+
+
+def _stage_temperatures_by_year(
+    test_years: IntArray,
+    temperatures: tuple[FloatArray, FloatArray, FloatArray],
+) -> dict[int, StageTemperatures]:
+    """Return one required three-stage temperature for every test year."""
+    result: dict[int, StageTemperatures] = {}
+    for year in np.unique(test_years):
+        selected = tuple(values[test_years == year] for values in temperatures)
+        for stage, values in enumerate(selected, start=1):
+            if not np.all(values == values[0]):
+                raise ValueError(
+                    f"stage{stage}_temperature must be constant within each variant and test year"
+                )
+        result[int(year)] = StageTemperatures(*(float(values[0]) for values in selected))
+    return result
+
+
 def _recompute_values(
     scores: FloatArray,
     finish_positions: IntArray,
     layout: RaceLayout,
     race_test_years: IntArray,
-    temperatures: Mapping[int, float],
+    temperatures: Mapping[int, Temperature],
 ) -> tuple[MarginalProbabilities, RaceProbabilityMetrics, dict[int, RaceProbabilityMetrics]]:
     """Recompute marginal probabilities and race metrics with yearly temperatures."""
     win = np.empty(layout.row_count, dtype=np.float64)

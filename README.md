@@ -650,6 +650,21 @@ uv run python src/main.py model evaluate-pl --config-name measure --override pro
 boostingは`gbdt`だけを許す（反復数とearly stoppingは`num_boost_round`・`early_stopping_rounds`で指定する。最終学習の
 `model train-pl`と共通の予約キー。ADR-035 Amendment 2）。
 
+variantには任意のキー`temperature_mode`を書ける。値は`single`（省略時と同じ。1つの温度）か`per_stage`
+（1〜3着の段ごとの温度、[ADR-055](docs/decisions/ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)）である。
+`per_stage`では、校正後の指標と予測表の確率に段ごとの温度を使う。reportの`folds[].variants.<name>.stage_temperatures`と、
+予測表の`stage1_temperature`〜`stage3_temperature`に、その温度を記録する。`temperature`は、どちらでも1つの温度である。
+`model train-pl`はこのキーを受け付けない。
+
+段階3の精度改善は、test 2021〜2025年でseed 0と1の2回比べて選ぶ
+（[ADR-054](docs/decisions/ADR-054-select-stage-3-improvements-on-2021-2025-and-confirm-on-2026.md)）。
+段ごとの温度の比較は`stage_temperatures` profileで行う。seed 1は`--override lightgbm.seed=1`で指定する。
+
+```powershell
+uv run python src/main.py model evaluate-pl --config-name stage_temperatures --override processed_root=data/processed --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --output output/pl-stage-temperatures-2021-2025-seed0
+uv run python src/main.py model evaluate-pl --config-name stage_temperatures --override processed_root=data/processed --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override lightgbm.seed=1 --output output/pl-stage-temperatures-2021-2025-seed1
+```
+
 ### 公開済みPL評価のvariantを比較する
 
 `model compare-pl-variants`は、公開済みのPL評価を再実行せず、`report.json`と`predictions.parquet`を
@@ -673,6 +688,10 @@ hashと識別、設定、provenance、test年、variantごとの指標、候補�
 `exacta_log_loss`、`quinella_log_loss`、`trifecta_log_loss`、`trio_log_loss`、`stage1_nll`、
 `stage2_nll`、`stage3_nll`の9つである。`z`は馬の事象を独立Bernoulliとみなす近似の標準化残差であり、
 検定の統計量や自動的な採否判定ではない。variantの採否はreportを確認した人間が行う。
+予測表に`stage1_temperature`〜`stage3_temperature`の3列があれば、その温度で確率と指標を計算し直し、
+無ければ`temperature`を全段に使う（ADR-052 Amendment 1）。段ごとの温度の評価は、`stage_temperatures` profile
+（`configs/pl_comparison/stage_temperatures.yaml`。候補`all_columns_stage_temperatures`、基準`all_columns`）で
+`--config-name stage_temperatures`を付けて比べる。
 比較の各scopeは`pooled`と`by_test_year`を持ち、空でない値では`race_count`を9指標と同じ階層に
 1回だけ記録する。各指標には`candidate_mean`、`baseline_mean`、`mean_difference`、
 `confidence_interval_lower`、`confidence_interval_upper`、`conclusion`を記録する。

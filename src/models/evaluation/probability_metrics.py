@@ -12,6 +12,7 @@ import numpy.typing as npt
 from models.probability.plackett_luce import (
     MarginalProbabilities,
     RaceLayout,
+    StageTemperatures,
     padded_finish_positions,
     top3_combination_log_probabilities,
     top3_marginal_probabilities,
@@ -100,10 +101,10 @@ def race_probability_metrics(
     finish_positions: npt.ArrayLike,
     layout: RaceLayout,
     *,
-    temperature: float = 1.0,
+    temperature: float | StageTemperatures = 1.0,
     probability_chunk_races: int = 256,
 ) -> RaceProbabilityMetrics:
-    """Return race-level losses for PL scores at one temperature.
+    """Return race-level losses for PL scores at the supplied temperature or temperatures.
 
     Each returned one-dimensional metric is weighted equally by race when its
     caller takes the arithmetic mean. ``stage_nll`` has one row per race and

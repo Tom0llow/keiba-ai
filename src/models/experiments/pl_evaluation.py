@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from time import perf_counter
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -22,10 +23,11 @@ from models.evaluation.probability_metrics import (
     top3_probability_calibration_tables,
 )
 from models.evaluation.yearly_folds import YearlyFold, plan_yearly_folds
-from models.probability.calibration import calibrate_temperature
+from models.probability.calibration import calibrate_stage_temperatures, calibrate_temperature
 from models.probability.plackett_luce import (
     MarginalProbabilities,
     RaceLayout,
+    StageTemperatures,
     top3_marginal_probabilities,
 )
 from models.serialization.race_subsets import JRA_FLAT_GRADED_STAKES_V1
@@ -50,6 +52,9 @@ PREDICTION_SCHEMA = pa.schema(
         pa.field("finish_position", pa.int64(), nullable=False),
         pa.field("score", pa.float64(), nullable=False),
         pa.field("temperature", pa.float64(), nullable=False),
+        pa.field("stage1_temperature", pa.float64(), nullable=False),
+        pa.field("stage2_temperature", pa.float64(), nullable=False),
+        pa.field("stage3_temperature", pa.float64(), nullable=False),
         pa.field("p_win", pa.float64(), nullable=False),
         pa.field("p_top2", pa.float64(), nullable=False),
         pa.field("p_top3", pa.float64(), nullable=False),
@@ -62,10 +67,15 @@ PREDICTION_SCHEMA = pa.schema(
 
 @dataclass(frozen=True)
 class PLVariant:
-    """Name one feature set by the datamart columns it excludes."""
+    """Name one feature set by the datamart columns it excludes, and its temperature mode.
+
+    ``single`` calibrates one temperature; ``per_stage`` also calibrates one temperature
+    per finishing stage and uses them for the calibrated outputs (ADR-055).
+    """
 
     name: str
     excluded_columns: tuple[str, ...] = ()
+    temperature_mode: Literal["single", "per_stage"] = "single"
 
 
 @dataclass(frozen=True)
@@ -96,6 +106,11 @@ class PLEvaluationSettings:
         for variant in self.variants:
             if len(set(variant.excluded_columns)) != len(variant.excluded_columns):
                 raise ValueError("PL variant excluded_columns must be unique")
+            if not isinstance(variant.temperature_mode, str) or variant.temperature_mode not in {
+                "single",
+                "per_stage",
+            }:
+                raise ValueError("PL variant temperature_mode must be 'single' or 'per_stage'")
         validate_pl_parameters(self.lightgbm)
         for name in ("num_boost_round", "early_stopping_rounds", "probability_chunk_races"):
             value = getattr(self, name)
@@ -149,7 +164,9 @@ def evaluate_pl(
     """Train, calibrate and evaluate every variant on every yearly fold.
 
     Each fold trains on its train races, early-stops and calibrates one
-    temperature on its valid races, and scores only its test races. Test
+    temperature on its valid races, and scores only its test races. A
+    ``per_stage`` variant also calibrates one temperature per finishing stage on
+    the valid races and uses them for its calibrated test outputs. Test
     finishing positions are used only to calculate metrics. The market
     baseline uses normalized inverse win odds only in races where every horse
     has finite positive odds; exotic baselines expand that market with the
@@ -206,6 +223,7 @@ def evaluate_pl(
             {
                 "name": variant.name,
                 "excluded_columns": list(variant.excluded_columns),
+                "temperature_mode": variant.temperature_mode,
                 "feature_names": list(feature_sets[variant.name]),
             }
             for variant in settings.variants
@@ -319,6 +337,30 @@ def _evaluate_fold(
             _layout(valid),
             temperature_bounds=settings.temperature_bounds,
         )
+        stage_calibration = (
+            calibrate_stage_temperatures(
+                valid_scores,
+                valid.finish_positions,
+                _layout(valid),
+                temperature_bounds=settings.temperature_bounds,
+            )
+            if variant.temperature_mode == "per_stage"
+            else None
+        )
+        calibrated_temperature: float | StageTemperatures = (
+            stage_calibration.temperatures
+            if stage_calibration is not None
+            else temperature.temperature
+        )
+        prediction_stage_temperatures = (
+            stage_calibration.temperatures
+            if stage_calibration is not None
+            else StageTemperatures(
+                temperature.temperature,
+                temperature.temperature,
+                temperature.temperature,
+            )
+        )
         test_scores = fit.predict_scores(test_features)
         raw = race_probability_metrics(
             test_scores,
@@ -330,13 +372,13 @@ def _evaluate_fold(
             test_scores,
             test.finish_positions,
             test_layout,
-            temperature=temperature.temperature,
+            temperature=calibrated_temperature,
             probability_chunk_races=settings.probability_chunk_races,
         )
         marginals = top3_marginal_probabilities(
             test_scores,
             test_layout,
-            temperature=temperature.temperature,
+            temperature=calibrated_temperature,
             chunk_races=settings.probability_chunk_races,
         )
         variant_pool = pooled[variant.name]
@@ -381,6 +423,21 @@ def _evaluate_fold(
             "best_iteration": fit.best_iteration,
             "best_valid_nll": fit.best_valid_nll,
             "temperature": asdict(temperature),
+            "stage_temperatures": (
+                None
+                if stage_calibration is None
+                else [
+                    {"stage": stage, **asdict(calibration)}
+                    for stage, calibration in enumerate(
+                        (
+                            stage_calibration.first,
+                            stage_calibration.second,
+                            stage_calibration.third,
+                        ),
+                        start=1,
+                    )
+                ]
+            ),
             "all_test_races": {
                 "raw": _summary(raw),
                 "calibrated": _summary(calibrated),
@@ -413,6 +470,7 @@ def _evaluate_fold(
                 test,
                 test_scores,
                 temperature.temperature,
+                prediction_stage_temperatures,
                 marginals.win,
                 marginals.top2,
                 marginals.top3,
@@ -421,15 +479,28 @@ def _evaluate_fold(
             )
         )
         if progress is not None:
-            progress(
-                {
-                    "variant": variant.name,
-                    "test_year": fold.test_year,
-                    "best_iteration": fit.best_iteration,
-                    "temperature": temperature.temperature,
-                    "fold_seconds": perf_counter() - started,
-                }
-            )
+            progress_values: dict[str, object] = {
+                "variant": variant.name,
+                "test_year": fold.test_year,
+                "best_iteration": fit.best_iteration,
+                "temperature": temperature.temperature,
+                "fold_seconds": perf_counter() - started,
+            }
+            if stage_calibration is not None:
+                progress_values.update(
+                    {
+                        f"stage{stage}_temperature": calibration.temperature
+                        for stage, calibration in enumerate(
+                            (
+                                stage_calibration.first,
+                                stage_calibration.second,
+                                stage_calibration.third,
+                            ),
+                            start=1,
+                        )
+                    }
+                )
+            progress(progress_values)
 
     audit = fold.audit
     return {
@@ -787,6 +858,7 @@ def _prediction_table(
     test: RaceArrays,
     scores: FloatArray,
     temperature: float,
+    stage_temperatures: StageTemperatures,
     p_win: FloatArray,
     p_top2: FloatArray,
     p_top3: FloatArray,
@@ -804,6 +876,9 @@ def _prediction_table(
             "finish_position": test.finish_positions.tolist(),
             "score": scores.tolist(),
             "temperature": [temperature] * row_count,
+            "stage1_temperature": [stage_temperatures.first] * row_count,
+            "stage2_temperature": [stage_temperatures.second] * row_count,
+            "stage3_temperature": [stage_temperatures.third] * row_count,
             "p_win": p_win.tolist(),
             "p_top2": p_top2.tolist(),
             "p_top3": p_top3.tolist(),

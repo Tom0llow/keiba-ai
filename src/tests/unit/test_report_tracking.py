@@ -248,6 +248,41 @@ def test_pl_report_builds_one_child_per_variant_with_report_values() -> None:
     assert len(metrics) == 6 + 2 * 2 * 6 * 5 + 3 * 2 + 2 * 6
 
 
+def test_pl_report_records_per_stage_temperatures_and_accepts_older_folds() -> None:
+    report = pl_report()
+    fold = _fold_variant(report)
+    fold["stage_temperatures"] = [
+        {
+            "stage": 1,
+            "temperature": 0.8,
+            "raw_valid_nll": 2.0,
+            "calibrated_valid_nll": 1.9,
+            "at_bound": False,
+        },
+        {
+            "stage": 2,
+            "temperature": 1.0,
+            "raw_valid_nll": 2.1,
+            "calibrated_valid_nll": 2.0,
+            "at_bound": False,
+        },
+        {
+            "stage": 3,
+            "temperature": 1.2,
+            "raw_valid_nll": 2.2,
+            "calibrated_valid_nll": 2.1,
+            "at_bound": False,
+        },
+    ]
+
+    metrics = _metrics(_record(report).children[0].metrics)
+
+    assert metrics[("fold/stage_temperature/1", 2024)] == 0.8
+    assert metrics[("fold/stage_temperature/2", 2024)] == 1.0
+    assert metrics[("fold/stage_temperature/3", 2024)] == 1.2
+    assert ("fold/stage_temperature/1", 2025) not in metrics
+
+
 def test_pl_report_without_market_complete_or_graded_sections_skips_them() -> None:
     report = pl_report()
     pooled = cast(dict[str, dict[str, object]], report["pooled"])

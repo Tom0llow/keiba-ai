@@ -286,7 +286,7 @@ modelsのpackage公開名、学習値・既定値、score/rankだけを返す推
 | serialization/inputs.py / outputs.py | model専用の純粋JSON契約変換。 |
 | experiments/inputs.py / provenance.py | 明示JSONとhashの読込・監査、最大freeze日選択、ソース・lock・依存の識別記録。 |
 | experiments/tracking.py / runner.py | 明示したローカルMLflow SQLiteのrun/registry/native artifact管理と学習・予測の組立。tracking.pyはパス指定のclientと実験の取得・作成も持つ。 |
-| experiments/report_tracking.py | ADR-050の、PLの評価（v1）とバックテスト（v2）の`report.json`の検査と、親run・variantごとの子runのtags・params・metrics・artifactの組立。I/Oなし。 |
+| experiments/report_tracking.py | ADR-050の、PLの評価（v1）とバックテスト（v2）の`report.json`の検査と、親run・variantごとの子runのtags・params・metrics・artifactの組立。PLの評価の段ごとの温度（ADR-055）は`fold/stage_temperature/1`〜`/3`として記録する。I/Oなし。 |
 
 ラベルは1着3/2着2/3着1/他0、gainは0/1/3/7、groupはrace内行数とする。
 旧allow-listはability/historical_oddsを維持する。ADR-029のdataset/calculated.pyが追加の閉じた数値列と計算契約を所有し、
@@ -320,16 +320,16 @@ ADR-039の`model predict-pl-live`が、保存したモデルで当日の重賞�
 
 | 所有者 | 責務 |
 | --- | --- |
-| probability/plackett_luce.py | padded配置、top-3 PLのNLL・勾配・厳密なHessian対角項、勝率・2着以内・3着以内の周辺確率、単勝・馬単・馬連・3連単・3連複の実際の組合せの対数確率、ADR-039の1レースの全組合せの確率（馬単・3連単・馬連・ワイド・3連複）。numpyだけ、I/Oなし。 |
-| probability/calibration.py | validのtop-3 PLのレース平均NLLを最小にする単一の温度（黄金分割）。 |
+| probability/plackett_luce.py | padded配置、top-3 PLのNLL・勾配・厳密なHessian対角項、勝率・2着以内・3着以内の周辺確率、単勝・馬単・馬連・3連単・3連複の実際の組合せの対数確率、ADR-039の1レースの全組合せの確率（馬単・3連単・馬連・ワイド・3連複）。温度は1つ、またはADR-055の段ごとの温度`StageTemperatures`（全組合せの確率は1つの温度だけ）。numpyだけ、I/Oなし。 |
+| probability/calibration.py | validのtop-3 PLのレース平均NLLを最小にする単一の温度と、各段のレース平均NLLを最小にする段ごとの温度（ADR-055）（どちらも黄金分割）。 |
 | probability/market_blend.py | ADR-044のPLと市場の合成（`α·log p_win + β·log q`）の、勝者のレース平均の対数尤度を最大にするNewton法の当てはめと、合成した強さの勝率・2着以内・3着以内。numpyだけ、I/Oなし。 |
 | evaluation/probability_metrics.py | レース単位の確率指標、市場完全レースの$q_i$、確率帯・オッズ帯の校正表（馬の等重み）、レース単位の対応ありbootstrap。 |
 | dataset/race_arrays.py / serialization/race_arrays.py | numpyの`RaceArrays`の不変条件と部分集合、datamartの`pa.Table`からの列単位の変換。 |
 | serialization/race_subsets.py | 固定snapshotの`NL_RA_RACE`のGradeCD・TrackCDから評価部分集合のrace_id集合を作る純粋な分類。 |
 | evaluation/yearly_folds.py | train〜Y−2・valid Y−1・test Yのfold、次のsplitの最初のfreeze以後に結果が使えるレースの除外と監査。ADR-038の`plan_final_fit`はtestのない最終学習の分割（train〜V−1・valid V）と、モデルのラベルの利用境界を作る。 |
 | backends/lightgbm.py | `fit_native_pl_booster`: callable objectiveとvalidのfeval・early stoppingによる`lightgbm.train`。予約parameters（評価と最終学習で共通。`use_missing`・`zero_as_missing`を含む）と`gbdt`以外を拒否する。`load_pl_booster`: hashを確かめたnativeのテキストから、列名を照合してPLのboosterを読む。`split_missing_types`: boosterのdumpから、列ごとの分岐の欠損の扱いを返す。 |
-| experiments/pl_evaluation.py | variant×foldの学習・温度推定・testの確率と指標、市場（連勝式はHarville展開）との比較、report・予測表の組立。I/Oなし。 |
-| experiments/pl_comparison.py | 保存済みPL予測のvariant間の正規化、score・temperatureからの確率再計算、全testレース・`jra_flat_graded_stakes_v1`のpooled・test年ごとの9指標の対応ありbootstrap比較、`pl_residual_segments_v1`の区分別残差と`pl_variant_comparison` report本文の組立。I/Oなし。 |
+| experiments/pl_evaluation.py | variant×foldの学習・温度推定（variantの`temperature_mode`で単一か段ごと、ADR-055）・testの確率と指標、市場（連勝式はHarville展開）との比較、report・予測表の組立。I/Oなし。 |
+| experiments/pl_comparison.py | 保存済みPL予測のvariant間の正規化、score・temperature（段ごとの温度の3列があればそれ、ADR-052 Amendment 1）からの確率再計算、全testレース・`jra_flat_graded_stakes_v1`のpooled・test年ごとの9指標の対応ありbootstrap比較、`pl_residual_segments_v1`の区分別残差と`pl_variant_comparison` report本文の組立。I/Oなし。 |
 | serialization/residual_segments.py | `pl_residual_segments_v1`の固定された区分名・定義と、TrackCD・距離・馬番・頭数・馬齢・前走値からの馬ごとの所属判定。前走着差列が全体にない場合の区分の`unavailable`も扱う。I/Oなし。 |
 | experiments/pl_training.py | ADR-038の最終学習（foldと同じ学習と温度の関数）、variantの列、trainの列ごとの欠損の有無、成果物の記録の組立。I/Oなし。 |
 | artifacts/pl_model.py | 成果物`pl_top3_model`（`model.txt`と`manifest.json`）の書込みと厳密な検証付きの読込。書込みと読込で、学習で欠損のあった列のすべての分岐が欠損の枝（missing type `NaN`）を持つことを照合し、なければ拒否する（対処はADR-038 Amendment 1）。ラベルなしの予測（列の照合、±infの拒否、学習で欠損のなかった列の欠損の拒否、温度付きの確率）、予測の特徴量との結び付きとラベルの境界の検査。成果物の小さなバイトI/Oを自分で持ち、`data`・CLIをimportしない。 |

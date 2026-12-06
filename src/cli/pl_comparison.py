@@ -47,6 +47,11 @@ _PREDICTION_COLUMNS = (
     "p_top3",
     "in_jra_flat_graded_stakes",
 )
+_STAGE_TEMPERATURE_COLUMNS = (
+    "stage1_temperature",
+    "stage2_temperature",
+    "stage3_temperature",
+)
 _LOSS_METRICS = (
     "winner_log_loss",
     "multiclass_brier",
@@ -67,7 +72,7 @@ def model_compare_pl_variants(
     # Keep Hydra, NumPy, Arrow, and the comparison calculations out of CLI help.
     from configuration.pl_comparison import load_pl_comparison_config
     from data.loader.fixed_snapshot import FixedSnapshot
-    from data.loader.read_parquet import read_parquet
+    from data.loader.read_parquet import read_parquet, read_parquet_metadata
     from data.saver.write_json import write_json
     from data.storage.directory_publisher import publish_directory
     from make_datamart.tables.reference import (
@@ -131,9 +136,13 @@ def model_compare_pl_variants(
             pinned_snapshot, snapshot_identity, cast(str, evaluation["snapshot_race_sha256"])
         )
 
-        predictions = read_parquet(
-            evaluation_path / "predictions.parquet", columns=_PREDICTION_COLUMNS
+        predictions_path = evaluation_path / "predictions.parquet"
+        prediction_schema = read_parquet_metadata(predictions_path).schema.to_arrow_schema()
+        prediction_columns = (
+            *_PREDICTION_COLUMNS,
+            *(name for name in _STAGE_TEMPERATURE_COLUMNS if name in prediction_schema.names),
         )
+        predictions = read_parquet(predictions_path, columns=prediction_columns)
         _validate_prediction_report_identity(
             predictions,
             cast(tuple[str, ...], evaluation["variant_names"]),
