@@ -242,6 +242,9 @@ def _pl_children(report: Mapping[str, object]) -> tuple[RunRecord, ...]:
                 _get(fold_variant, "temperature", "temperature"),
                 year,
             )
+            stage_temperatures = fold_variant.get("stage_temperatures")
+            if stage_temperatures is not None:
+                _append_stage_temperatures(metrics, stage_temperatures, year)
             complete = _nullable(fold_variant, "market_complete_races")
             if complete is None:
                 continue
@@ -270,6 +273,29 @@ def _pl_children(report: Mapping[str, object]) -> tuple[RunRecord, ...]:
     if not children:
         raise ValueError("variants must not be empty")
     return tuple(children)
+
+
+def _append_stage_temperatures(
+    metrics: list[MetricValue], stage_temperatures: object, year: int
+) -> None:
+    """Append all required per-stage temperatures for one evaluation fold."""
+    values = _sequence(stage_temperatures, "stage_temperatures")
+    by_stage: dict[int, Mapping[str, object]] = {}
+    for item in values:
+        calibration = _mapping(item, "stage_temperature")
+        stage = _integer(calibration.get("stage"), "stage_temperature.stage")
+        if stage not in {1, 2, 3} or stage in by_stage:
+            raise ValueError("stage_temperatures must contain stages 1, 2 and 3 exactly once")
+        by_stage[stage] = calibration
+    if set(by_stage) != {1, 2, 3}:
+        raise ValueError("stage_temperatures must contain stages 1, 2 and 3 exactly once")
+    for stage in (1, 2, 3):
+        _append(
+            metrics,
+            f"fold/stage_temperature/{stage}",
+            _get(by_stage[stage], "temperature"),
+            year,
+        )
 
 
 def _comparison_values(

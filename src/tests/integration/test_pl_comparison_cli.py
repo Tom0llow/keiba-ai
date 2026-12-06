@@ -135,7 +135,9 @@ def _segment_feature_values(year: int, race: int, horse: int) -> dict[str, float
     }
 
 
-def _evaluation_inputs(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, object]]:
+def _evaluation_inputs(
+    tmp_path: Path, *evaluation_extra: str
+) -> tuple[Path, Path, Path, dict[str, object]]:
     """Publish one small two-variant evaluation with both raw snapshot tables pinned."""
     datamart = tmp_path / "datamart"
     processed_root = tmp_path / "processed"
@@ -151,7 +153,7 @@ def _evaluation_inputs(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, obje
     evaluation = tmp_path / "evaluation"
     result = invoke_evaluation(
         evaluation,
-        evaluation_overrides(datamart, datamart_digest, processed_root),
+        evaluation_overrides(datamart, datamart_digest, processed_root, *evaluation_extra),
     )
     assert result.exit_code == 0, result.output
     return evaluation, datamart, processed_root, snapshot
@@ -332,6 +334,65 @@ def test_compare_pl_variants_publishes_a_pinned_report(tmp_path: Path) -> None:
     assert "phase=publish" in result.stderr
 
 
+def test_compare_pl_variants_recomputes_a_per_stage_evaluation(tmp_path: Path) -> None:
+    evaluation, _, processed_root, _ = _evaluation_inputs(
+        tmp_path,
+        "variants=[{name:all_columns,excluded_columns:[]},"
+        "{name:per_stage,excluded_columns:[],temperature_mode:per_stage}]",
+    )
+    output = tmp_path / "comparison"
+
+    result = _invoke(
+        output,
+        _overrides(
+            evaluation,
+            processed_root,
+            "comparisons=[{candidate:per_stage,baseline:all_columns}]",
+        ),
+    )
+
+    assert result.exit_code == 0, result.output
+    evaluation_report = _json_object(evaluation / "report.json")
+    calibrated = _object(
+        _object(_object(_object(evaluation_report["pooled"])["per_stage"])["all_test_races"])[
+            "calibrated"
+        ]
+    )
+    comparison = _json_object(output / "report.json")
+    pooled = _object(
+        _object(_object(_object(comparison["variants"])["per_stage"])["all_test_races"])["pooled"]
+    )
+    for metric in _LOSS_METRICS:
+        assert pooled[metric] == pytest.approx(calibrated[metric], rel=1e-12)
+    stage_nll = calibrated["stage_nll"]
+    assert isinstance(stage_nll, list)
+    for index, value in enumerate(stage_nll, start=1):
+        assert pooled[f"stage{index}_nll"] == pytest.approx(value, rel=1e-12)
+
+
+def test_compare_pl_variants_reads_predictions_without_stage_temperature_columns(
+    tmp_path: Path,
+) -> None:
+    evaluation, _, processed_root, _ = _evaluation_inputs(tmp_path)
+    with_columns = tmp_path / "with_columns"
+    assert _invoke(with_columns, _overrides(evaluation, processed_root)).exit_code == 0
+    path = evaluation / "predictions.parquet"
+    predictions = read_parquet(path)
+    legacy = predictions.drop_columns(
+        ["stage1_temperature", "stage2_temperature", "stage3_temperature"]
+    )
+    write_parquet(legacy, path)
+    without_columns = tmp_path / "without_columns"
+
+    result = _invoke(without_columns, _overrides(evaluation, processed_root))
+
+    assert result.exit_code == 0, result.output
+    expected = _json_object(with_columns / "report.json")
+    actual = _json_object(without_columns / "report.json")
+    for key in ("test_years", "variants", "comparisons", "segments"):
+        assert actual[key] == expected[key]
+
+
 @pytest.mark.parametrize(
     ("extra", "message"),
     [
@@ -357,6 +418,34 @@ def test_comparison_config_rejects_invalid_values(extra: str, message: str) -> N
 
     with pytest.raises(ValueError, match=message):
         load_pl_comparison_config(CONFIGS, overrides=(*base, extra))
+
+
+def test_stage_temperatures_profile_compares_per_stage_against_one_temperature() -> None:
+    compare = load_pl_comparison_config(
+        CONFIGS,
+        overrides=(
+            "evaluation_path=evaluation",
+            "pl_report_sha256=" + "a" * 64,
+            "pl_predictions_sha256=" + "b" * 64,
+            "processed_root=processed",
+            "comparisons=[{candidate:candidate,baseline:baseline}]",
+        ),
+    )
+    config = load_pl_comparison_config(
+        CONFIGS,
+        config_name="stage_temperatures",
+        overrides=(
+            "evaluation_path=evaluation",
+            "pl_report_sha256=" + "a" * 64,
+            "pl_predictions_sha256=" + "b" * 64,
+            "processed_root=processed",
+        ),
+    )
+
+    assert config["comparisons"] == [
+        {"candidate": "all_columns_stage_temperatures", "baseline": "all_columns"}
+    ]
+    assert config["bootstrap"] == compare["bootstrap"]
 
 
 def test_compare_pl_variants_rejects_empty_comparisons_before_reading_inputs(

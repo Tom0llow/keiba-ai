@@ -195,6 +195,10 @@ def test_train_pl_publishes_a_model_readable_by_its_manifest_identity(
         (("train_start_year=2023",), "outside the datamart target period"),
         (("+lightgbm.objective=lambdarank",), "reserved"),
         (("+lightgbm.boosting=dart",), "gbdt"),
+        (
+            ("+variant.temperature_mode=per_stage",),
+            "variant must contain name and excluded_columns",
+        ),
         ((), "excludes every column"),
     ],
 )

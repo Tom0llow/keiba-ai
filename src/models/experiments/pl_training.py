@@ -46,6 +46,10 @@ class PLTrainingSettings:
             raise ValueError("PL variant name must be a nonempty string")
         if len(set(self.variant.excluded_columns)) != len(self.variant.excluded_columns):
             raise ValueError("PL variant excluded_columns must be unique")
+        if self.variant.temperature_mode != "single":
+            # ADR-055: the final model keeps one temperature; per-stage temperatures are
+            # evaluated only.
+            raise ValueError("final PL training supports only temperature_mode single")
         lower, upper = self.temperature_bounds
         if not (isfinite(lower) and isfinite(upper) and 0 < lower < upper):
             raise ValueError("temperature_bounds must be finite with 0 < lower < upper")

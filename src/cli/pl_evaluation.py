@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from time import perf_counter
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import typer
 
@@ -251,7 +251,11 @@ def _settings(config: Mapping[str, object], names: list[str]) -> PLEvaluationSet
     from models.experiments.pl_evaluation import PLEvaluationSettings, PLVariant
 
     variants = tuple(
-        PLVariant(cast(str, item["name"]), tuple(cast(list[str], item["excluded_columns"])))
+        PLVariant(
+            cast(str, item["name"]),
+            tuple(cast(list[str], item["excluded_columns"])),
+            cast(Literal["single", "per_stage"], item.get("temperature_mode", "single")),
+        )
         for item in cast(list[dict[str, object]], config["variants"])
     )
     for variant in variants:

@@ -266,6 +266,12 @@ def test_evaluate_pl_publishes_report_and_predictions(tmp_path: Path) -> None:
         row["in_jra_flat_graded_stakes"] is (row["race_id"] in graded_test_ids)
         for row in predictions.to_pylist()
     )
+    assert all(
+        row["stage1_temperature"] == row["temperature"]
+        and row["stage2_temperature"] == row["temperature"]
+        and row["stage3_temperature"] == row["temperature"]
+        for row in predictions.to_pylist()
+    )
     assert "phase=publish" in result.stderr
 
 
@@ -348,6 +354,11 @@ def test_evaluate_pl_rejects_changed_snapshot_table_before_datamart_read(
         (("train_start_year=2023",), "outside the datamart target period"),
         (("+lightgbm.objective=lambdarank",), "reserved"),
         (("+lightgbm.boosting=dart",), "gbdt"),
+        (
+            ("variants=[{name:bad,excluded_columns:[],temperature_mode:not_a_mode}]",),
+            "temperature_mode",
+        ),
+        (("variants=[{name:bad,excluded_columns:[],temperature_mode:null}]",), "temperature_mode"),
         ((), "leaves no feature column"),
     ],
 )
@@ -461,6 +472,61 @@ def test_measure_profile_resolves_the_full_period_folds_and_two_variants() -> No
         "all_columns",
         "without_market",
     ]
+    assert all(
+        "temperature_mode" not in variant
+        for variant in cast(list[dict[str, object]], config["variants"])
+    )
+
+
+def test_stage_temperatures_profile_compares_one_and_per_stage_temperatures_on_2021_to_2025() -> (
+    None
+):
+    measure = load_pl_evaluation_config(CONFIGS, config_name="measure", overrides=_BASE)
+    config = load_pl_evaluation_config(CONFIGS, config_name="stage_temperatures", overrides=_BASE)
+
+    assert config["train_start_year"] == 2006
+    assert config["test_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert config["variants"] == [
+        {"name": "all_columns", "excluded_columns": []},
+        {
+            "name": "all_columns_stage_temperatures",
+            "excluded_columns": [],
+            "temperature_mode": "per_stage",
+        },
+    ]
+    for key in (
+        "lightgbm",
+        "num_boost_round",
+        "early_stopping_rounds",
+        "temperature_bounds",
+        "probability_chunk_races",
+        "bootstrap",
+        "probability_bands",
+        "odds_bands",
+    ):
+        assert config[key] == measure[key]
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        (
+            "variants=[{name:single,excluded_columns:[]},{name:per_stage,excluded_columns:[],temperature_mode:per_stage}]",
+            ["single", "per_stage"],
+        ),
+        (
+            "variants=[{name:single,excluded_columns:[],temperature_mode:single}]",
+            ["single"],
+        ),
+    ],
+)
+def test_pl_evaluation_config_accepts_optional_temperature_mode(
+    override: str, expected: list[str]
+) -> None:
+    config = load_pl_evaluation_config(CONFIGS, config_name="measure", overrides=(*_BASE, override))
+
+    variants = cast(list[dict[str, object]], config["variants"])
+    assert [variant.get("temperature_mode", "single") for variant in variants] == expected
 
 
 @pytest.mark.parametrize(
@@ -478,6 +544,14 @@ def test_measure_profile_resolves_the_full_period_folds_and_two_variants() -> No
         ("bootstrap.seed=-1", "non-negative"),
         ("num_boost_round=0", "positive integer"),
         ("variants=[{name:a,excluded_columns:[]},{name:a,excluded_columns:[]}]", "unique"),
+        ("variants=[{name:a,excluded_columns:[],unexpected:true}]", "only"),
+        ("variants=[{name:a,excluded_columns:[],temperature_mode:null}]", "temperature_mode"),
+        ("variants=[{name:a,excluded_columns:[],temperature_mode:other}]", "temperature_mode"),
+        (
+            "variants=[{name:a,excluded_columns:[],temperature_mode:[per_stage]}]",
+            "temperature_mode",
+        ),
+        ("variants=[{name:a,excluded_columns:[],temperature_mode:{a:1}}]", "temperature_mode"),
     ],
 )
 def test_pl_evaluation_config_rejects_invalid_values(override: str, message: str) -> None:

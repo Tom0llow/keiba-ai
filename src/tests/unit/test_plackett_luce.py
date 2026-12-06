@@ -10,6 +10,7 @@ import pytest
 
 from models.probability.plackett_luce import (
     RaceLayout,
+    StageTemperatures,
     top3_combination_log_probabilities,
     top3_marginal_probabilities,
     top3_order_probabilities,
@@ -38,6 +39,41 @@ def _order_probability(scores: np.ndarray, order: tuple[int, ...]) -> float:
         maximum = max(float(scores[index]) for index in remaining)
         numerator = exp(float(scores[horse]) - maximum)
         denominator = sum(exp(float(scores[index]) - maximum) for index in remaining)
+        probability *= numerator / denominator
+        remaining.remove(horse)
+    return probability
+
+
+def _stage_scalar_nll(
+    scores: np.ndarray,
+    positions: np.ndarray,
+    temperatures: StageTemperatures,
+) -> np.ndarray:
+    """Return one race's top-three PL NLL for each stage with scalar arithmetic."""
+    remaining = set(range(len(scores)))
+    result = np.empty(3, dtype=np.float64)
+    for stage_index, temperature in enumerate(temperatures.values()):
+        winner = int(np.flatnonzero(positions == stage_index + 1)[0])
+        maximum = max(float(scores[index]) / temperature for index in remaining)
+        normalizer = sum(exp(float(scores[index]) / temperature - maximum) for index in remaining)
+        result[stage_index] = maximum + log(normalizer) - float(scores[winner]) / temperature
+        remaining.remove(winner)
+    return result
+
+
+def _stage_order_probability(
+    scores: np.ndarray,
+    order: tuple[int, ...],
+    temperatures: StageTemperatures,
+) -> float:
+    """Return one ordered stage-temperature PL probability by direct enumeration."""
+    remaining = set(range(len(scores)))
+    probability = 1.0
+    for stage_index, horse in enumerate(order):
+        temperature = temperatures.values()[stage_index]
+        maximum = max(float(scores[index]) / temperature for index in remaining)
+        numerator = exp(float(scores[horse]) / temperature - maximum)
+        denominator = sum(exp(float(scores[index]) / temperature - maximum) for index in remaining)
         probability *= numerator / denominator
         remaining.remove(horse)
     return probability
@@ -143,6 +179,78 @@ def test_derivatives_match_central_differences_for_field_sizes_three_through_eig
         assert numerical_hessian == pytest.approx(result.hessian_diagonal[index], abs=1e-6)
 
 
+def test_stage_temperatures_match_single_temperature_results() -> None:
+    scores = np.array([1.2, -0.4, 0.8, 2.0, -1.0, 0.1, 0.3, 1.1, -0.7], dtype=np.float64)
+    positions = np.array([2, 3, 1, 4, 1, 3, 2, 5, 4], dtype=np.int64)
+    layout = RaceLayout((4, 5))
+    temperature = 1.7
+    stage_temperatures = StageTemperatures(temperature, temperature, temperature)
+
+    single = top3_plackett_luce(scores, positions, layout, temperature=temperature)
+    staged = top3_plackett_luce(scores, positions, layout, temperature=stage_temperatures)
+    single_marginals = top3_marginal_probabilities(scores, layout, temperature=temperature)
+    staged_marginals = top3_marginal_probabilities(scores, layout, temperature=stage_temperatures)
+    single_combinations = top3_combination_log_probabilities(
+        scores, positions, layout, temperature=temperature
+    )
+    staged_combinations = top3_combination_log_probabilities(
+        scores, positions, layout, temperature=stage_temperatures
+    )
+
+    assert staged.total_nll == pytest.approx(single.total_nll, rel=1e-12)
+    for name in ("race_nll", "stage_nll", "gradient", "hessian_diagonal"):
+        assert getattr(staged, name).ravel() == pytest.approx(
+            getattr(single, name).ravel(), rel=1e-12
+        )
+    for name in ("win", "top2", "top3"):
+        assert getattr(staged_marginals, name) == pytest.approx(
+            getattr(single_marginals, name), rel=1e-12
+        )
+    for name in ("win", "exacta", "quinella", "trifecta", "trio"):
+        assert getattr(staged_combinations, name) == pytest.approx(
+            getattr(single_combinations, name), rel=1e-12
+        )
+
+
+def test_stage_temperatures_match_scalar_nll_and_derivatives() -> None:
+    generator = np.random.default_rng(20261206)
+    group_sizes = tuple(range(3, 19))
+    scores = np.concatenate([generator.uniform(-2.0, 2.0, size=size) for size in group_sizes])
+    positions = np.concatenate(
+        [generator.permutation(np.arange(1, size + 1, dtype=np.int64)) for size in group_sizes]
+    )
+    layout = RaceLayout(group_sizes)
+    temperatures = StageTemperatures(0.5, 1.7, 4.0)
+
+    result = top3_plackett_luce(scores, positions, layout, temperature=temperatures)
+    expected_stages = []
+    offset = 0
+    for group_size in group_sizes:
+        stop = offset + group_size
+        expected_stages.append(
+            _stage_scalar_nll(scores[offset:stop], positions[offset:stop], temperatures)
+        )
+        offset = stop
+    assert result.stage_nll == pytest.approx(np.asarray(expected_stages), rel=1e-12)
+
+    step = 1e-5
+    for index in range(layout.row_count):
+        plus = scores.copy()
+        minus = scores.copy()
+        plus[index] += step
+        minus[index] -= step
+        numerical_gradient = (
+            top3_plackett_luce(plus, positions, layout, temperature=temperatures).total_nll
+            - top3_plackett_luce(minus, positions, layout, temperature=temperatures).total_nll
+        ) / (2.0 * step)
+        numerical_hessian = (
+            top3_plackett_luce(plus, positions, layout, temperature=temperatures).gradient[index]
+            - top3_plackett_luce(minus, positions, layout, temperature=temperatures).gradient[index]
+        ) / (2.0 * step)
+        assert numerical_gradient == pytest.approx(result.gradient[index], abs=1e-6)
+        assert numerical_hessian == pytest.approx(result.hessian_diagonal[index], abs=1e-6)
+
+
 _EXTREME_SIZES = (3, 6, 18)
 
 
@@ -243,6 +351,56 @@ def test_marginals_and_combination_probabilities_match_enumeration_in_padded_rac
         assert exp(combinations.trifecta[race]) == pytest.approx(order_probabilities[actual])
         assert exp(combinations.trio[race]) == pytest.approx(
             sum(v for order, v in order_probabilities.items() if set(order) == set(actual))
+        )
+
+
+def test_stage_temperatures_marginals_and_combinations_match_enumeration() -> None:
+    generator = np.random.default_rng(20261206)
+    group_sizes = (3, 4, 5, 6)
+    scores = generator.normal(size=sum(group_sizes))
+    positions = np.concatenate(
+        [generator.permutation(np.arange(1, size + 1, dtype=np.int64)) for size in group_sizes]
+    )
+    layout = RaceLayout(group_sizes)
+    temperatures = StageTemperatures(0.05, 20.0, 0.25)
+
+    marginals = top3_marginal_probabilities(scores, layout, temperature=temperatures, chunk_races=2)
+    combinations = top3_combination_log_probabilities(
+        scores, positions, layout, temperature=temperatures
+    )
+
+    bounds = zip(layout.offsets[:-1].tolist(), layout.offsets[1:].tolist(), strict=True)
+    for race, (start, stop) in enumerate(bounds):
+        race_scores = scores[start:stop]
+        race_positions = positions[start:stop]
+        field_size = stop - start
+        order_probabilities = {
+            order: _stage_order_probability(race_scores, order, temperatures)
+            for order in permutations(range(field_size), 3)
+        }
+        for horse in range(field_size):
+            assert marginals.win[start + horse] == pytest.approx(
+                sum(value for order, value in order_probabilities.items() if order[0] == horse)
+            )
+            assert marginals.top2[start + horse] == pytest.approx(
+                sum(value for order, value in order_probabilities.items() if horse in order[:2])
+            )
+            assert marginals.top3[start + horse] == pytest.approx(
+                sum(value for order, value in order_probabilities.items() if horse in order)
+            )
+        ordered = np.argsort(race_positions)
+        actual = (int(ordered[0]), int(ordered[1]), int(ordered[2]))
+        exacta = _stage_order_probability(race_scores, actual[:2], temperatures)
+        assert exp(combinations.win[race]) == pytest.approx(
+            _stage_order_probability(race_scores, actual[:1], temperatures)
+        )
+        assert exp(combinations.exacta[race]) == pytest.approx(exacta)
+        assert exp(combinations.quinella[race]) == pytest.approx(
+            exacta + _stage_order_probability(race_scores, actual[1::-1], temperatures)
+        )
+        assert exp(combinations.trifecta[race]) == pytest.approx(order_probabilities[actual])
+        assert exp(combinations.trio[race]) == pytest.approx(
+            sum(value for order, value in order_probabilities.items() if set(order) == set(actual))
         )
 
 
@@ -396,3 +554,41 @@ def test_layout_and_positions_require_valid_races() -> None:
     layout = RaceLayout((3,))
     with pytest.raises(ValueError, match="permutation"):
         top3_plackett_luce(np.zeros(3), np.array([1, 1, 3]), layout)
+
+
+@pytest.mark.parametrize(
+    "temperatures",
+    [StageTemperatures(0.05, 20.0, 0.05), StageTemperatures(20.0, 0.05, 20.0)],
+)
+def test_stage_temperatures_stay_finite_and_obey_marginal_identities(
+    temperatures: StageTemperatures,
+) -> None:
+    scores = _extreme_scores("mixed")
+    layout = RaceLayout(_EXTREME_SIZES)
+    positions = np.concatenate([np.arange(1, size + 1, dtype=np.int64) for size in _EXTREME_SIZES])
+
+    result = top3_plackett_luce(scores, positions, layout, temperature=temperatures)
+    marginals = top3_marginal_probabilities(scores, layout, temperature=temperatures)
+    combinations = top3_combination_log_probabilities(
+        scores, positions, layout, temperature=temperatures
+    )
+
+    for values in (result.race_nll, result.stage_nll, result.gradient, result.hessian_diagonal):
+        assert np.all(np.isfinite(values))
+    for values in (marginals.win, marginals.top2, marginals.top3):
+        assert np.all(np.isfinite(values))
+    for name in ("win", "exacta", "quinella", "trifecta", "trio"):
+        assert np.all(np.isfinite(getattr(combinations, name)))
+    for start, stop in zip(layout.offsets[:-1], layout.offsets[1:], strict=True):
+        selected = slice(int(start), int(stop))
+        assert marginals.win[selected].sum() == pytest.approx(1.0, abs=1e-9)
+        assert marginals.top2[selected].sum() == pytest.approx(2.0, abs=1e-9)
+        assert marginals.top3[selected].sum() == pytest.approx(3.0, abs=1e-9)
+    assert np.all(marginals.win <= marginals.top2 + 1e-12)
+    assert np.all(marginals.top2 <= marginals.top3 + 1e-12)
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, np.nan, np.inf, True])
+def test_stage_temperatures_reject_non_positive_or_non_finite_values(value: float) -> None:
+    with pytest.raises(ValueError, match="positive finite"):
+        StageTemperatures(1.0, value, 1.0)

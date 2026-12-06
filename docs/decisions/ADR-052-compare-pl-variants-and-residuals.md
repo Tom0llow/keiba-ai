@@ -109,6 +109,16 @@ testレースの対応ありbootstrapで比較したり、馬場・距離・枠�
    公開するが、特徴量やvariantを採用するかどうかの決定は人間が行う。CLIは採否の閾値、
    多重比較の補正、モデルの自動切替を行わない。
 
+### Amendment 1: 段ごとの温度の列の読込（2026-12-06）
+
+- 2026-12-06に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #49、
+  [ADR-055](ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)。
+- 評価の`predictions.parquet`に`stage1_temperature`・`stage2_temperature`・`stage3_temperature`の3列がそろっていれば、
+  その温度を段ごとに使って、確率と9指標を計算し直す。3列とも無ければ、今までどおり`temperature`を全段に使う。
+- 3列はfloat64・非null・正の有限の数で、variantとtest年ごとに一定でなければならない。一部の列だけがある予測表と、
+  これらを満たさない値は拒否する。保存された確率との照合（許容誤差1e-9）は変えない。
+- `pl_variant_comparison`の出力形式は変えない。
+
 ---
 
 ## Rationale
@@ -283,3 +293,4 @@ scoreとtemperatureから同じ確率を再計算し、保存値との一致を�
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-11-28 | Accepted | 公開済みPL評価からvariant比較と`pl_residual_segments_v1`の区分別残差を求める方針を決定 |
+| 2026-12-06 | Accepted | Amendment 1: 予測表の段ごとの温度の3列があれば、その温度で計算し直す（#49、[ADR-055](ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)） |

@@ -21,7 +21,11 @@ from models.experiments.pl_comparison import (
     build_pl_comparison_report,
     normalize_pl_predictions,
 )
-from models.probability.plackett_luce import RaceLayout, top3_marginal_probabilities
+from models.probability.plackett_luce import (
+    RaceLayout,
+    StageTemperatures,
+    top3_marginal_probabilities,
+)
 from models.serialization.race_subsets import JRA_FLAT_GRADED_STAKES_V1
 from models.serialization.residual_segments import (
     ResidualSegmentAssignments,
@@ -30,6 +34,7 @@ from models.serialization.residual_segments import (
 
 type FloatArray = npt.NDArray[np.float64]
 type ScoreSets = Mapping[str, tuple[FloatArray, ...]]
+type StageTemperatureSets = Mapping[str, Mapping[int, StageTemperatures]]
 
 
 @dataclass(frozen=True)
@@ -64,12 +69,23 @@ _TEMPERATURES = {
     "candidate": {2022: 0.7, 2023: 1.4},
     "baseline": {2022: 1.1, 2023: 0.9},
 }
+_STAGE_TEMPERATURES: StageTemperatureSets = {
+    "candidate": {
+        2022: StageTemperatures(0.7, 1.1, 1.3),
+        2023: StageTemperatures(1.4, 0.9, 0.8),
+    },
+    "baseline": {
+        2022: StageTemperatures(1.1, 0.8, 1.2),
+        2023: StageTemperatures(0.9, 1.2, 0.7),
+    },
+}
 
 
 def _prediction_table(
     *,
     graded: Mapping[str, bool] | None = None,
     temperatures: Mapping[str, Mapping[int, float]] | None = None,
+    stage_temperatures: StageTemperatureSets | None = None,
     scores_by_variant: ScoreSets | None = None,
 ) -> pa.Table:
     rows: list[dict[str, object]] = []
@@ -80,29 +96,42 @@ def _prediction_table(
         for race_index, race in enumerate(_RACES):
             scores = selected_scores[variant][race_index]
             temperature = selected_temperatures[variant][race.year]
+            calibrated_temperature = (
+                stage_temperatures[variant][race.year]
+                if stage_temperatures is not None
+                else temperature
+            )
             marginals = top3_marginal_probabilities(
                 scores,
                 RaceLayout((3,)),
-                temperature=temperature,
+                temperature=calibrated_temperature,
             )
             for horse_index, finish_position in enumerate(race.finish_positions, start=1):
-                variant_rows.append(
-                    {
-                        "variant": variant,
-                        "test_year": race.year,
-                        "race_id": race.race_id,
-                        "horse_id": f"h{horse_index}",
-                        "finish_position": finish_position,
-                        "score": float(scores[horse_index - 1]),
-                        "temperature": temperature,
-                        "p_win": float(marginals.win[horse_index - 1]),
-                        "p_top2": float(marginals.top2[horse_index - 1]),
-                        "p_top3": float(marginals.top3[horse_index - 1]),
-                        "in_jra_flat_graded_stakes": (
-                            race.graded if graded is None else graded[race.race_id]
-                        ),
-                    }
-                )
+                row: dict[str, object] = {
+                    "variant": variant,
+                    "test_year": race.year,
+                    "race_id": race.race_id,
+                    "horse_id": f"h{horse_index}",
+                    "finish_position": finish_position,
+                    "score": float(scores[horse_index - 1]),
+                    "temperature": temperature,
+                    "p_win": float(marginals.win[horse_index - 1]),
+                    "p_top2": float(marginals.top2[horse_index - 1]),
+                    "p_top3": float(marginals.top3[horse_index - 1]),
+                    "in_jra_flat_graded_stakes": (
+                        race.graded if graded is None else graded[race.race_id]
+                    ),
+                }
+                if stage_temperatures is not None:
+                    stage_values = stage_temperatures[variant][race.year]
+                    row.update(
+                        {
+                            "stage1_temperature": stage_values.first,
+                            "stage2_temperature": stage_values.second,
+                            "stage3_temperature": stage_values.third,
+                        }
+                    )
+                variant_rows.append(row)
         rows.extend(variant_rows if variant == "candidate" else list(reversed(variant_rows)))
     return pa.Table.from_pylist(rows)
 
@@ -420,6 +449,71 @@ def test_normalization_sorts_variant_rows_without_changing_the_report() -> None:
     assert build_pl_comparison_report(
         normalized, _settings(), _segments()
     ) == build_pl_comparison_report(normalize_pl_predictions(ordered), _settings(), _segments())
+
+
+def test_normalization_recomputes_with_yearly_stage_temperatures() -> None:
+    normalized = normalize_pl_predictions(_prediction_table(stage_temperatures=_STAGE_TEMPERATURES))
+
+    for variant in ("candidate", "baseline"):
+        expected = [
+            race_probability_metrics(
+                _SCORES[variant][race_index],
+                np.asarray(race.finish_positions, dtype=np.int64),
+                RaceLayout((3,)),
+                temperature=_STAGE_TEMPERATURES[variant][race.year],
+            )
+            for race_index, race in enumerate(_RACES)
+        ]
+        observed = normalized.variants[variant].metrics
+        for name in (
+            "winner_log_loss",
+            "multiclass_brier",
+            "exacta_log_loss",
+            "quinella_log_loss",
+            "trifecta_log_loss",
+            "trio_log_loss",
+            "stage_nll",
+        ):
+            np.testing.assert_allclose(
+                getattr(observed, name),
+                np.concatenate([getattr(metric, name) for metric in expected]),
+                rtol=0.0,
+                atol=1e-12,
+            )
+
+
+def test_normalization_rejects_incomplete_or_invalid_stage_temperature_columns() -> None:
+    predictions = _prediction_table(stage_temperatures=_STAGE_TEMPERATURES)
+    rows = predictions.to_pylist()
+
+    partial = pa.Table.from_pylist(
+        [
+            {name: value for name, value in row.items() if name != "stage3_temperature"}
+            for row in rows
+        ]
+    )
+    with pytest.raises(ValueError, match="all stage temperature columns"):
+        normalize_pl_predictions(partial)
+
+    null = [dict(row) for row in rows]
+    null[0]["stage1_temperature"] = None
+    with pytest.raises(ValueError, match=r"stage1_temperature.*null"):
+        normalize_pl_predictions(pa.Table.from_pylist(null))
+
+    non_positive = [dict(row) for row in rows]
+    non_positive[0]["stage2_temperature"] = 0.0
+    with pytest.raises(ValueError, match=r"stage2_temperature.*positive"):
+        normalize_pl_predictions(pa.Table.from_pylist(non_positive))
+
+    varying = [dict(row) for row in rows]
+    varying[0]["stage3_temperature"] = 1.5
+    with pytest.raises(ValueError, match="stage3_temperature must be constant"):
+        normalize_pl_predictions(pa.Table.from_pylist(varying))
+
+    varying_single = [dict(row) for row in rows]
+    varying_single[0]["temperature"] = 1.5
+    with pytest.raises(ValueError, match="temperature must be constant"):
+        normalize_pl_predictions(pa.Table.from_pylist(varying_single))
 
 
 def test_normalization_rejects_invalid_shared_prediction_data() -> None:

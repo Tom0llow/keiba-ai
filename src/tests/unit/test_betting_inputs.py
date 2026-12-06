@@ -52,6 +52,22 @@ def test_race_predictions_select_the_variant_and_graded_races() -> None:
     assert prediction.horses[0].p_top3 == 0.75
 
 
+def test_race_predictions_accept_rows_with_stage_temperature_columns() -> None:
+    rows = [
+        {
+            **row,
+            "stage1_temperature": 0.8,
+            "stage2_temperature": 1.0,
+            "stage3_temperature": 1.2,
+        }
+        for row in prediction_rows(RACE)
+    ]
+
+    predictions = race_predictions(rows, variant="all_columns", test_years=(2025,))
+
+    assert set(predictions) == {RACE}
+
+
 def test_race_predictions_do_not_depend_on_finish_positions() -> None:
     rows = prediction_rows(RACE)
     shuffled = [{**row, "finish_position": 9 - int(str(row["finish_position"]))} for row in rows]

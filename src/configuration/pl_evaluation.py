@@ -29,7 +29,8 @@ _KEYS = {
     "odds_bands",
 }
 _BOOTSTRAP_KEYS = {"resamples", "seed", "confidence"}
-_VARIANT_KEYS = {"name", "excluded_columns"}
+_VARIANT_REQUIRED_KEYS = {"name", "excluded_columns"}
+_VARIANT_OPTIONAL_KEYS = {"temperature_mode"}
 
 
 def load_pl_evaluation_config(
@@ -117,8 +118,15 @@ def _variants(value: object) -> None:
         raise ValueError("variants must be a nonempty list")
     names: set[str] = set()
     for variant in value:
-        if not isinstance(variant, dict) or set(variant) != _VARIANT_KEYS:
-            raise ValueError("each variant must contain name and excluded_columns")
+        if (
+            not isinstance(variant, dict)
+            or not set(variant) >= _VARIANT_REQUIRED_KEYS
+            or not set(variant) <= _VARIANT_REQUIRED_KEYS | _VARIANT_OPTIONAL_KEYS
+        ):
+            raise ValueError(
+                "each variant must contain name and excluded_columns, and only temperature_mode "
+                "may be added"
+            )
         name = variant["name"]
         if not isinstance(name, str) or not name or name in names:
             raise ValueError("variant names must be unique nonempty strings")
@@ -130,3 +138,6 @@ def _variants(value: object) -> None:
             or len(set(excluded)) != len(excluded)
         ):
             raise ValueError("variant excluded_columns must be unique nonempty strings")
+        temperature_mode = variant.get("temperature_mode", "single")
+        if not isinstance(temperature_mode, str) or temperature_mode not in {"single", "per_stage"}:
+            raise ValueError("variant temperature_mode must be 'single' or 'per_stage'")
