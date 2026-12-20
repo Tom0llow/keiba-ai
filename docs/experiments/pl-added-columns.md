@@ -2,14 +2,14 @@
 
 ## 目的と範囲
 
-[ADR-051](../decisions/ADR-051-add-calculated-card-and-history-columns-and-decide-at-the-yearly-rebuild.md)は、閉じた数値列に
-計算済みの8列（枠番・頭数・馬齢・過去の3着内率・前走〜4走前の符号付き着差）を加え、採否を2027年向けの作り直しで決める。
-この記録は、採否の前に行った試行の結果である。運用と同じ固定snapshotからdatamartを構築し、test 2016〜2025年の評価と
+[ADR-051](../decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)は、閉じた数値列に
+計算済みの8列（枠番・頭数・馬齢・過去の3着内率・前走〜4走前の符号付き着差）を加え、`all_columns`（44列）を運用の既定にした。
+この記録は、その決定の前に行った試行の結果である。運用と同じ固定snapshotからdatamartを構築し、test 2016〜2025年の評価と
 最終学習を行って、変更前の結果を再現できるか、加えた列の欠損と欠損の枝の照合、指標とablation、Issue #83の区分ごとの
 残差を確かめた。
 
-2016〜2025年は、加える列の仮説を選ぶのに使った期間である。そのため、この試行の結果は採否の根拠にしない。
-採否は、test年2026を含む作り直しの評価で決める。
+2016〜2025年は、加える列の仮説を選ぶのに使った期間である。試行の結果は残すが、採否の比較には使わない。
+2027年向けの作り直しは、44列の`all_columns`のまま進める。
 
 ## 実行
 
@@ -24,7 +24,7 @@ uv run python src/main.py model backtest-betting --config-name measure --overrid
 uv run python src/main.py model fit-betting-estimator --backtest <上のバックテスト> --backtest-report-sha256 <バックテストのreport.jsonのSHA-256> --pl-evaluation <7 variantの評価> --processed-root <data/processed> --output <output/ev-betting-estimator-2026-added-columns>
 ```
 
-バックテストは`pl_variant`・`test_years`（2016〜2025年）とも`configs/betting_backtest/measure.yaml`の既定のままである。
+バックテストは、試行時の`configs/betting_backtest/measure.yaml`の既定であった`pl_variant`・`test_years`（2016〜2025年）のままである。
 
 ## 条件
 
@@ -80,7 +80,7 @@ uv run python src/main.py model fit-betting-estimator --backtest <上のバッ�
 
 ## 運用のバックテストと推定器との一致
 
-7 variantの評価結果に、既定の`pl_variant`（`without_added_columns`）でバックテストと推定器の作成を行い、運用の結果（バックテストの
+7 variantの評価結果に、試行時の既定の`pl_variant`（`without_added_columns`）でバックテストと推定器の作成を行い、運用の結果（バックテストの
 report SHA-256 `7a4ebe7fe32766da9e4920c25385588bb3acdce160474368411b885bc28658c9`、推定器`output/ev-betting-estimator-2026-final`）と比べた。
 
 - バックテストのreportは、年ごと・全test年の結果、方法、選択、推定、件数、方策がすべて一致した（平地重賞1,289レース、購入331レース、
@@ -88,7 +88,7 @@ report SHA-256 `7a4ebe7fe32766da9e4920c25385588bb3acdce160474368411b885bc28658c9
 - 推定器のmanifestは、入力の識別（バックテストのreportと評価のSHA-256・variant）と出所だけが異なり、方法（`blend_width`）と係数は
   一致した。
 
-評価結果のvariantが増えても、既定のvariantを使うバックテストと推定器の結果は変わらない。
+評価結果のvariantが増えても、試行時の既定のvariantを使うバックテストと推定器の結果は変わらない。
 
 ## 追加8列の年ごとの欠損
 
@@ -258,15 +258,15 @@ z=(実際−Σp)/√Σp(1−p)を求めた。1より小さい比は、モデル�
 
 ## 制約
 
-- 2016〜2025年は、加える列の仮説を選ぶのに使った期間であり、この結果は採否の根拠にならない。
-- 加えた列による差は、seedによる揺らぎと同じ大きさである。2027年向けの作り直しでも、1回の評価の差だけで判断しにくい。
+- 2016〜2025年は、加える列の仮説を選ぶのに使った期間であり、この結果は採否の根拠にしない。
+- 加えた列による差は、seedによる揺らぎと同じ大きさである。この比較は記録として残し、2027年向けの作り直しで既定を変える判断には使わない。
 - 前走（lag1）と3着内率は、datamartの過去成績の定義に従う。数えるのは、中央10場で`history_start`（2005-01-01）以後の
   通常結果のレース（`make_features/reference_raw.py`の`normal_result`。出走馬の全員が`IJyoCD`=0・`DochakuKubun`=0で、着順が
   1〜頭数でそろい、結果の行の`headMakeDate`が結果の利用開始日より前であることなど）のうち、freezeの時点で結果が使えるもの（`result_delay_days`=7。
   レース日の8日後の0時（JST）から）だけである。取消・除外・降着・同着のあるレースは数えず、7日前の出走（連闘）も前走にならない。
   2005年より前にしか出走のない馬は、過去成績がない馬として欠損になる。
 - ablationの差は、共線性のため各群だけの寄与ではない。
-- 評価のtestは学習と同じdatamartから作るため、freezeの時点のO1に出ていない取消・除外のあるレース（通常結果でないので除かれる）を含まない。当日はそのようなレースも出走表の頭数で予測するので、頭数の列の学習と当日のずれの影響は、この指標に現れない（[年次の再学習手順](../retraining-operation.md)で、採否の前に件数を数える）。
+- 評価のtestは学習と同じdatamartから作るため、freezeの時点のO1に出ていない取消・除外のあるレース（通常結果でないので除かれる）を含まない。当日はそのようなレースも出走表の頭数で予測するので、頭数の列の学習と当日のずれの影響は、この指標に現れない。ADR-051はこの制約を受け入れ、2027年向けの作り直しで件数を数えない。
 - 区分の残差は、区分を事前に選んだうえでの記述であり、多重比較の補正はしていない。
 - datamartの構築のCPU時間とピークcommitは測れなかった（構築のピークcommitは、これまでの実測で約8 GB）。44列での値は、
   2027年向けの作り直しで子孫のプロセスまで含めて測る。

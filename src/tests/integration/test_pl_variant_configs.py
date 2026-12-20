@@ -72,9 +72,9 @@ def test_every_measured_variant_excludes_existing_columns_and_keeps_their_order(
     assert kept["without_added_columns"] == ORIGINAL_CLOSED_COLUMNS
 
 
-def test_the_backtest_and_the_final_model_use_the_same_measured_36_column_variant() -> None:
+def test_the_backtest_and_the_final_model_use_the_same_measured_all_column_variant() -> None:
     variants = _variants()
     final = cast(dict[str, object], _load(CONFIGS / "pl_training/final.yaml")["variant"])
     backtest = _load(CONFIGS / "betting_backtest/measure.yaml")
-    assert final["name"] == backtest["pl_variant"] == "without_added_columns"
-    assert tuple(cast(list[str], final["excluded_columns"])) == variants["without_added_columns"]
+    assert final["name"] == backtest["pl_variant"] == "all_columns"
+    assert tuple(cast(list[str], final["excluded_columns"])) == variants["all_columns"]

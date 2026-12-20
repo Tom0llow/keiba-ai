@@ -10,7 +10,7 @@
   - `all_columns_first_stage_offset`: 2出力`(s, d₁)`。段のスコアは`(s+d₁, s, s)`。
   - `all_columns_first_third_stage_offsets`: 3出力`(s, d₁, d₃)`。段のスコアは`(s+d₁, s, s+d₃)`。
 - 期間: test 2021〜2025年（trainは2006年から、validはtest年の前年）。
-- 列: 3つとも同じ36列。
+- 列: 3つとも同じ36列（当時の運用と同じ。ADR-051の後、`stage_offsets` profileは44列で動き、2026年のStage Bも44列で行う）。
 - seed: LightGBMの`seed` 0と1。
 
 候補の方式・候補の集合・組み合わせる温度は、同じtest 2021〜2025年の結果を見て決めた（下の「方式を決めるために見た結果」）。

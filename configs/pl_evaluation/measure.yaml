@@ -6,8 +6,9 @@ defaults:
 processed_root: ???
 train_start_year: 2006
 test_years: [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
-# all_columns holds the 44 closed numeric columns; without_added_columns equals the original
-# 36 columns in their original order. The other variants leave one added group out (ADR-051).
+# all_columns holds the 44 closed numeric columns and is the operational default. The historical
+# 36-column all_columns records equal without_added_columns; without_market leaves the market
+# column out, and the last four variants each leave one added group out (ADR-051).
 variants:
   - name: all_columns
     excluded_columns: []

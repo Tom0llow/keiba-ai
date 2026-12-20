@@ -37,7 +37,7 @@
 
 ## 過去成績の着差で使う列（ADR-051）
 
-[ADR-051](../decisions/ADR-051-add-calculated-card-and-history-columns-and-decide-at-the-yearly-rebuild.md)の
+[ADR-051](../decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の
 `past_signed_gap_sec`は、`make_features/reference_raw.py`の`normal_result`が通常結果と認めたレースの`TimeDiff`を10で割り、
 秒にした値である。`normal_result`は、出走馬の全員が`headDataKubun`=7・`IJyoCD`=0・`DochakuKubun`=0であることに加え、
 `NL_RA_RACE`の`headDataKubun`=7、着順がちょうど1〜頭数、`SyussoTosu`=`NyusenTosu`=出走馬の数、各行の`headMakeDate`が

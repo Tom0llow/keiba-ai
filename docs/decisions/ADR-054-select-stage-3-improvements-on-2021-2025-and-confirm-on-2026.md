@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Refs #49、#57、#83、#86
 - Supersedes: N/A
-- Superseded by: N/A
+- Superseded by: N/A（決定6は、#83の8列について[ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)が例外とした）
 
 ---
 
@@ -192,7 +192,8 @@ seedだけの差が改善案の差と同じ大きさだったため（#83の試�
 
 ## Follow-up Actions
 
-- [ ] #83（PR #119、ADR-051）の採否の基準を、この手順にそろえる（PR #119の中で行う。人間の決定、2026-12-05）。
+- [x] ~~#83（PR #119、ADR-051）の採否の基準を、この手順にそろえる（PR #119の中で行う。人間の決定、2026-12-05）。~~
+  取り下げ（2026-12-20、人間）。[ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)が、#83の8列をこの手順を経ずに運用の既定にした（Decision History）。
 - [ ] #86の計画を、この手順を参照する形に直す。
 
 ## Decision History
@@ -201,3 +202,4 @@ seedだけの差が改善案の差と同じ大きさだったため（#83の試�
 | --- | --- | --- |
 | 2026-12-06 | Accepted | 人間が2026-12-05に決めた段階3の評価期間（test 2021〜2025年）、2026年での確認、seed 0と1、Stage A・Bの基準を記録した |
 | 2026-12-09 | Accepted | Amendment 1: 同じtest 2021〜2025年の結果を見て候補を決めた比較を「探索的Stage A」とし、2026年のStage Bだけで採否を決める規則を追加（#84、#49、#127） |
+| 2026-12-20 | Accepted | 人間が、#83の8列をこの手順（Stage A・B）を経ずに運用の既定（44列の`all_columns`）にすると決めた（[ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の決定4・5。このADRの決定6の例外）。ADR-051の後、2027年向けの作り直しで行う2026年のStage Bは、基準も候補も44列で行う（ADR-051の決定8。Stage Aは36列で行った） |

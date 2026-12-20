@@ -338,7 +338,8 @@ Reason not selected:
 | 2026-11-10 | Accepted | Amendment 1: 固定snapshotの`NL_RA_RACE`による平地重賞（GradeCD A・B・C × TrackCD 10〜24）の部分集合評価を追加 |
 | 2026-11-12 | Accepted | ADR-038が、同じ学習の手順で最終モデルを学習し、成果物として保存することを決めた。評価（`model evaluate-pl`）は引き続きモデルを永続化しない |
 | 2026-11-21 | Accepted | Amendment 2: ADR-038で加えた予約キー`use_missing`・`zero_as_missing`が評価の`model evaluate-pl`にも効くことを記録（#72） |
-| 2026-11-26 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-and-decide-at-the-yearly-rebuild.md)が閉じた数値列に8列を加え（36列→44列）、評価のvariantに元の36列の`without_added_columns`と列群ごとのablationを加えた。この記録の「36列」の`all_columns`は、以後の`without_added_columns`と同じ入力である（#83） |
+| 2026-11-26 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)が閉じた数値列に8列を加え（36列→44列）、評価のvariantに元の36列の`without_added_columns`と列群ごとのablationを加えた。この記録の「36列」の`all_columns`は、以後の`without_added_columns`と同じ入力である（#83） |
 | 2026-11-28 | Accepted | [ADR-052](ADR-052-compare-pl-variants-and-residuals.md): 公開済み評価からvariant同士を比較し、固定区分ごとの残差を求める事後分析を追加（#120） |
 | 2026-12-06 | Accepted | Amendment 3: 評価のvariantで着順の段ごとの温度（`temperature_mode: per_stage`）を選べるようにし、reportと予測表に段ごとの温度を追加（#49、[ADR-055](ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)） |
 | 2026-12-09 | Accepted | Amendment 4: 評価のvariantで段の追加スコア（`score_mode`）を選べるようにし、`StageScores`、予約キー、reportと予測表の追加項目を決定（#84、#49、#127） |
+| 2026-12-20 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の改訂（人間の決定）で、運用の既定が44列の`all_columns`になった。2026年までの記録の`all_columns`（36列）は`without_added_columns`と同じ入力である（#83） |

@@ -60,7 +60,7 @@ def model(tmp_path_factory: pytest.TempPathFactory) -> PLModel:
 
 @pytest.fixture(scope="module")
 def subset_model(tmp_path_factory: pytest.TempPathFactory) -> PLModel:
-    # The operational default excludes datamart columns (ADR-051 without_added_columns).
+    # This fixture checks a model trained on a subset; the operational default is all_columns.
     return _trained_model(tmp_path_factory, PLVariant("without_noise", ("noise",)))
 
 

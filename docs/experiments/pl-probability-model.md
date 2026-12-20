@@ -20,13 +20,13 @@ uv run python src/main.py model evaluate-pl --config-name measure --override pro
 ```
 
 - `configs/pl_evaluation/evaluate.yaml`はすべて必須値`???`で、`measure.yaml`が実データ用の明示値
-  （train_start_year 2006、test_years 2016〜2025、variant 2通り、LightGBMの設定、bootstrap 2000回）を持つ。
+  （train_start_year 2006、test_years 2016〜2025、variant 2通り、LightGBMの設定、bootstrap 2000回）を持つ（この記録の当時。[ADR-051](../decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の後は7 variant）。
   processed root、datamartのパスとSHA-256は`--override`で渡す。SHA-256は`datamart build-reference`の要約の値である。
 - datamart manifestの`snapshot_id`で固定snapshotを開き、`target_period`と参考規則の`venues`に限定して
   `NL_RA_RACE`の`GradeCD`・`TrackCD`を読む。読込後の表hashがdatamart manifestの出典と一致しない場合、
   testレースがsnapshotに無い場合、fold年がdatamartの対象期間の外にある場合、`train_start_year`が
   test年−2より後の場合、全列を除くvariantがある場合は、datamartの全体の読込の前に評価を開始しない。
-- variantは`all_columns`（全36列）と`without_market`（`market_characteristics__market_win_odds`を除く35列）。
+- variantは`all_columns`（全36列）と`without_market`（`market_characteristics__market_win_odds`を除く35列）（この記録の当時の列数。ADR-051の後の`all_columns`は44列）。
   どちらも$q_i$との比較には同じ単勝オッズ列を使う。
 - variantには任意のキー`temperature_mode`（`single`か`per_stage`。省略時は`single`）を書ける。`per_stage`では、
   手順4で段ごとの温度も求め、校正後の確率と指標に使う（ADR-035 Amendment 3、ADR-055）。nullや他の値は、datamartを読む前に拒否する。

@@ -389,3 +389,4 @@ Issue #84の「妥協」案である1着の段の追加スコアは、同じ効�
 | --- | --- | --- |
 | 2026-12-09 | Accepted | D1〜D4・D6として、PLの段ごとの追加スコアを評価variantで比較する契約、候補、実験設定、探索的Stage Aの前提を決定 |
 | 2026-12-20 | Accepted | 実データのtest 2021〜2025年（seed 0と1）で探索的Stage Aを行い、2つの候補とも合格した。ADR-054 Decision 4により2出力`first_stage_offset`を選んだ。採否は2026年のStage Bで決め、運用は変えない |
+| 2026-12-20 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)が運用の既定を44列の`all_columns`にした。基準と候補の36列は、Stage Aを行った当時の運用の列である。人間は、2026年のStage Bを`stage_offsets` profileの44列（基準`all_columns`と`first_stage_offset`）で行うと決めた（ADR-051の決定8）。リスクの「PR #119との切替順序」は、この合わせ込みで解消する |

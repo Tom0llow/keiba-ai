@@ -105,10 +105,6 @@ def _write_datamart(path: Path) -> str:
 
 
 def _overrides(path: Path, digest: str, *extra: str) -> list[str]:
-    # The fixture datamart has fewer lags than the final profile's variant excludes, so
-    # runs train on every column unless a test passes its own variant.
-    if not any(value.startswith("variant=") for value in extra):
-        extra = ("variant={name:all_columns,excluded_columns:[]}", *extra)
     values = [
         f"datamart_path={path.as_posix()}",
         f"datamart_manifest_sha256={digest}",
@@ -327,7 +323,7 @@ def test_the_final_profile_trains_exactly_as_the_evaluation_measured() -> None:
     variants = cast(list[dict[str, object]], measured["variants"])
     assert final["variant"] in variants
     assert final["variant"] == {
-        "name": "without_added_columns",
-        "excluded_columns": list(ADDED_CLOSED_COLUMNS),
+        "name": "all_columns",
+        "excluded_columns": [],
     }
     assert (final["train_start_year"], final["valid_year"]) == (2006, 2025)
