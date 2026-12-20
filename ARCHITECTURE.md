@@ -286,7 +286,7 @@ modelsのpackage公開名、学習値・既定値、score/rankだけを返す推
 | serialization/inputs.py / outputs.py | model専用の純粋JSON契約変換。 |
 | experiments/inputs.py / provenance.py | 明示JSONとhashの読込・監査、最大freeze日選択、ソース・lock・依存の識別記録。 |
 | experiments/tracking.py / runner.py | 明示したローカルMLflow SQLiteのrun/registry/native artifact管理と学習・予測の組立。tracking.pyはパス指定のclientと実験の取得・作成も持つ。 |
-| experiments/report_tracking.py | ADR-050の、PLの評価（v1）とバックテスト（v2）の`report.json`の検査と、親run・variantごとの子runのtags・params・metrics・artifactの組立。I/Oなし。 |
+| experiments/report_tracking.py | ADR-050の、PLの評価（v1）とバックテスト（v2）の`report.json`の検査と、親run・variantごとの子runのtags・params・metrics・artifactの組立。PLの評価の段ごとの温度（ADR-055）は`fold/stage_temperature/1`〜`/3`、variantの`score_mode`（ADR-056）は子runのparamとして記録する。I/Oなし。 |
 
 ラベルは1着3/2着2/3着1/他0、gainは0/1/3/7、groupはrace内行数とする。
 旧allow-listはability/historical_oddsを維持する。ADR-029のdataset/calculated.pyが追加の閉じた数値列と計算契約を所有し、
@@ -320,16 +320,18 @@ ADR-039の`model predict-pl-live`が、保存したモデルで当日の重賞�
 
 | 所有者 | 責務 |
 | --- | --- |
-| probability/plackett_luce.py | padded配置、top-3 PLのNLL・勾配・厳密なHessian対角項、勝率・2着以内・3着以内の周辺確率、単勝・馬単・馬連・3連単・3連複の実際の組合せの対数確率、ADR-039の1レースの全組合せの確率（馬単・3連単・馬連・ワイド・3連複）。numpyだけ、I/Oなし。 |
-| probability/calibration.py | validのtop-3 PLのレース平均NLLを最小にする単一の温度（黄金分割）。 |
+| probability/plackett_luce.py | padded配置、top-3 PLのNLL・勾配・厳密なHessian対角項、勝率・2着以内・3着以内の周辺確率、単勝・馬単・馬連・3連単・3連複の実際の組合せの対数確率、ADR-039の1レースの全組合せの確率（馬単・3連単・馬連・ワイド・3連複）。温度は1つ、またはADR-055の段ごとの温度`StageTemperatures`（全組合せの確率は1つの温度だけ）。スコアは1頭1つ、またはADR-056の段ごとのスコア`StageScores`（全組合せの確率を除く3関数。勾配とHessian対角項は段ごとの列）で、共通のスコアと1着・3着の段の追加スコアについての総NLLの微分`stage_offset_derivatives`も返す。numpyだけ、I/Oなし。 |
+| probability/calibration.py | validのtop-3 PLのレース平均NLLを最小にする単一の温度と、各段のレース平均NLLを最小にする段ごとの温度（ADR-055）（どちらも黄金分割。スコアは1頭1つか`StageScores`）。 |
 | probability/market_blend.py | ADR-044のPLと市場の合成（`α·log p_win + β·log q`）の、勝者のレース平均の対数尤度を最大にするNewton法の当てはめと、合成した強さの勝率・2着以内・3着以内。numpyだけ、I/Oなし。 |
 | evaluation/probability_metrics.py | レース単位の確率指標、市場完全レースの$q_i$、確率帯・オッズ帯の校正表（馬の等重み）、レース単位の対応ありbootstrap。 |
 | dataset/race_arrays.py / serialization/race_arrays.py | numpyの`RaceArrays`の不変条件と部分集合、datamartの`pa.Table`からの列単位の変換。 |
 | serialization/race_subsets.py | 固定snapshotの`NL_RA_RACE`のGradeCD・TrackCDから評価部分集合のrace_id集合を作る純粋な分類。 |
 | evaluation/yearly_folds.py | train〜Y−2・valid Y−1・test Yのfold、次のsplitの最初のfreeze以後に結果が使えるレースの除外と監査。ADR-038の`plan_final_fit`はtestのない最終学習の分割（train〜V−1・valid V）と、モデルのラベルの利用境界を作る。 |
-| backends/lightgbm.py | `fit_native_pl_booster`: callable objectiveとvalidのfeval・early stoppingによる`lightgbm.train`。予約parameters（評価と最終学習で共通。`use_missing`・`zero_as_missing`を含む）と`gbdt`以外を拒否する。`load_pl_booster`: hashを確かめたnativeのテキストから、列名を照合してPLのboosterを読む。`split_missing_types`: boosterのdumpから、列ごとの分岐の欠損の扱いを返す。 |
-| experiments/pl_evaluation.py | variant×foldの学習・温度推定・testの確率と指標、市場（連勝式はHarville展開）との比較、report・予測表の組立。I/Oなし。 |
-| experiments/pl_training.py | ADR-038の最終学習（foldと同じ学習と温度の関数）、variantの列、trainの列ごとの欠損の有無、成果物の記録の組立。I/Oなし。 |
+| backends/lightgbm.py | `fit_native_pl_booster`: callable objectiveとvalidのfeval・early stoppingによる`lightgbm.train`。`score_mode`が`shared`なら1出力、ADR-056の`first_stage_offset`・`first_third_stage_offsets`なら共通のスコアと段の追加スコアの2・3出力（`num_class`）で学習し、`PLBoosterFit`は方式に合う予測のメソッドだけを受け付ける。予約parameters（評価と最終学習で共通。`use_missing`・`zero_as_missing`・`num_class`・`num_classes`を含む）と`gbdt`以外を拒否する。`load_pl_booster`: hashを確かめたnativeのテキストから、列名を照合してPLのboosterを読む。`split_missing_types`: boosterのdumpから、列ごとの分岐の欠損の扱いを返す。 |
+| experiments/pl_evaluation.py | variant×foldの学習・温度推定（variantの`temperature_mode`で単一か段ごと、ADR-055。`score_mode`で1頭1スコアか段の追加スコア、ADR-056）・testの確率と指標、市場（連勝式はHarville展開）との比較、report・予測表の組立。I/Oなし。 |
+| experiments/pl_comparison.py | 保存済みPL予測のvariant間の正規化、score・temperature（段ごとの温度の3列があればそれ、ADR-052 Amendment 1。段の追加スコアの2列とreportの`score_mode`があれば`StageScores`、Amendment 2）からの確率再計算、全testレース・`jra_flat_graded_stakes_v1`のpooled・test年ごとの9指標の対応ありbootstrap比較、`pl_residual_segments_v1`の区分別残差と`pl_variant_comparison` report本文の組立。I/Oなし。 |
+| serialization/residual_segments.py | `pl_residual_segments_v1`の固定された区分名・定義と、TrackCD・距離・馬番・頭数・馬齢・前走値からの馬ごとの所属判定。前走着差列が全体にない場合の区分の`unavailable`も扱う。I/Oなし。 |
+| experiments/pl_training.py | ADR-038の最終学習（foldと同じ学習と温度の関数。1つの温度と1頭1スコアだけ）、variantの列、trainの列ごとの欠損の有無、成果物の記録の組立。I/Oなし。 |
 | artifacts/pl_model.py | 成果物`pl_top3_model`（`model.txt`と`manifest.json`）の書込みと厳密な検証付きの読込。書込みと読込で、学習で欠損のあった列のすべての分岐が欠損の枝（missing type `NaN`）を持つことを照合し、なければ拒否する（対処はADR-038 Amendment 1）。ラベルなしの予測（列の照合、±infの拒否、学習で欠損のなかった列の欠損の拒否、温度付きの確率）、予測の特徴量との結び付きとラベルの境界の検査。成果物の小さなバイトI/Oを自分で持ち、`data`・CLIをimportしない。 |
 | experiments/pl_prediction.py | ADR-039の1レースの予測の組立。モデルと特徴量の結び付き・予定・ラベルの境界・馬番の対応・頭数の検査（失敗は理由付きの保留）、馬番の順の行列、確率、`pl_race_prediction`のpayloadとJSON。I/Oなし。 |
 
@@ -358,12 +360,13 @@ ADR-043の購入方策のバックテストは、ADR-035のPLの評価の予測�
 
 | 所有者 | 責務 |
 | --- | --- |
-| betting/policy.py | 買い目の候補、期待受取倍率、ケリーの比と要求額、レースと暦年の上限（呼出し側が渡すレースと年の使用額を差し引く。ADR-046）による比例の縮小と100円単位の切り捨て、freeze・`race_id`の順の処理とレースごとの結果（購入・候補なし・枠の不足）、頭数による複勝の確率の選択。I/Oなし。 |
+| betting/policy.py | 買い目の候補、期待受取倍率、ケリーの比と要求額、レースと暦年の上限（呼出し側が渡すレースと年の使用額を差し引く。ADR-046）による比例の縮小と100円単位の切り捨て、freeze・`race_id`の順の処理とレースごとの結果（購入・候補なし・枠の不足）、頭数による複勝の確率の選択、`sizing`による独立・同時ケリーの選択と`race_id`ごとの`RaceOutcomeDistribution`の取得・候補確率の照合。I/Oなし。 |
 | betting/settlement.py | 1レースの買い目を、確定の払戻（同着は行どおり）と返還馬の返還で精算する。 |
 | evaluation/betting_metrics.py | 暦年と全test年の購入額・受取額・回収率・収支・的中率・最大ドローダウン・最大連敗・レースごとの累積収支、購入レースを単位とするbootstrapの回収率の区間、券種別の集計。 |
 | serialization/betting_inputs.py | PLの予測の検査（候補用の投影は`finish_position`を読まない、確率の範囲・順序・レース内の和）、ADR-044の合成の当てはめ用の投影と年ごとのレース・除外の数への整形、`card_entrants`による馬番の対応、ADR-042と同じ規則のfreezeのO1の単勝・`place_mid`・`OddsLow`・`OddsHigh`の気配。 |
 | betting/methods.py | ADR-044の4方法の名前と順序、ADR-044決定4の方法の選択（比較の年、定額の回収率の整数での比較、同点・0円・使えない方法の規則）。標準ライブラリだけ、I/Oなし。 |
-| experiments/betting_backtest.py | test年ごとに、その年より前のデータだけで複勝の補正（`place_mid`と幅の帯ごと）とPLと市場の合成を当てはめ（当てはめ・確率・候補は公開名の関数で、ADR-045の成果物と購入案が共有する）、4方法の候補・定額の評価・方策の適用と精算、前の年の重賞の定額の回収率による方法の選択、予測・出走表・O1の馬の集合と単勝オッズの一致の検査（違反は保留）、件数、`report.json`（version 2）の内容と`bets.parquet`・`races.parquet`のschema。I/Oなし。 |
+| betting/joint_kelly.py | ADR-053の1レースの同時ケリーの割合、現金を含む資産の期待対数資産、`RaceOutcomeDistribution`の入力検査とKKTの検査、確率の正規化、Coverの乗法更新と資産ごとの安全な低重みの除外、未収束時の除外しない有効集合Newton精密化（単体上の縮約座標、実際の進捗、KKT残差の低下、または勾配が1未満の資産だけを外す移動を確認する歩幅探索、移転方向）、`1 − Σ f`の丸めの範囲で現金を探すKKT検査。I/Oなし。NumPyだけを使う。 |
+| experiments/betting_backtest.py | test年ごとに、その年より前のデータだけで複勝の補正（`place_mid`と幅の帯ごと）とPLと市場の合成を当てはめ（当てはめ・確率・候補は公開名の関数で、ADR-045の成果物と購入案が共有する）、4方法の候補・定額の評価・方策の適用と精算、前の年の重賞の定額の回収率による方法の選択、予測・出走表・O1の馬の集合と単勝オッズの一致の検査（違反は保留）、`joint`で最終勝率からPLの3着までの分布を作り候補確率と周辺確率の一貫性を検査、件数、`report.json`（version 2）の内容と`bets.parquet`・`races.parquet`のschema。I/Oなし。 |
 
 datamartの保留の理由は、make_datamart/tables/reference.pyの`read_reference_datamart_target_holds`が、manifestと`held_races.json`の
 hash・形式を検査して`role="target"`の項目だけを返す。
@@ -371,6 +374,9 @@ hash・形式を検査して`role="target"`の項目だけを返す。
 ADR-045は、バックテストのreport（format_version 2）から、最後のtest年の翌年`T`の推定器（`place_mid`と幅の帯の補正、合成、
 ADR-044の規則で選んだ方法、ADR-043の方策）を成果物として保存し、当日の重賞の予測に単勝・複勝の期待受取倍率と方策の参考額を
 付ける。提示する購入額は常に0円で、購入は実行しない。ADR-046は、人が記録した実購入額の台帳から、参考額の上限をレース内・暦年の残りの枠で決め、台帳の確認がないレースを保留する。
+
+ADR-053は、バックテストの設定とreportの任意の`sizing`（省略時は`independent`）で、候補の金額配分に同時ケリーを選べるようにする。
+当日の購入案は独立の方策を使い、`model fit-betting-estimator`は`config.sizing`が`joint`のreportを出力なしで拒否する。
 
 | 所有者 | 責務 |
 | --- | --- |
@@ -416,10 +422,24 @@ ADR-037の`datamart build-reference-prediction-live`も同じモジュールが�
 snapshotに無いtestレースを拒否し、datamartに無い平地重賞の件数をtest年ごとに記録する。その後、manifestのSHA-256で固定した参考datamartを`read_reference_datamart`で検証して読み、
 ADR-035の評価を実行する。`report.json`と`predictions.parquet`を`publish_directory`で新しいディレクトリへ公開する。
 helpとimportは設定・datamart・snapshot・LightGBMを読まない。進捗・要約・終了コードは`datamart build-reference`と同じ規則である。
+`model compare-pl-variants`はcli/pl_comparison.pyが、configuration/pl_comparison.pyで合成した
+`configs/pl_comparison/`の`evaluation_path`・評価2ファイルのSHA-256・`processed_root`・比較の組を検査し、
+評価reportをSHA-256で照合し、形式と比較対象variantを検査してdatamartと固定snapshotを決める。予測の
+SHA-256を表の読込前に照合し、datamart manifestから閉じた数値列、区分に必須の列、test年の期間・会場を
+検査する。次に`NL_RA_RACE`・`NL_SE_RACE_UMA`のhashを固定してdatamart manifestと評価reportの出典に
+照合する。予測を読み、uniqueなvariant・test年、variant・test年・race・馬の対応、評価reportのvariantごとの`score_mode`と予測表の
+段の追加スコアの2列の照合、保存確率の再計算、
+評価reportのtest年と平均を検査し、SHA-256をもう一度照合する。その後にdatamartの全行と、snapshotのtest年の期間・会場の行を読み、
+全予測行をdatamartと出走表のキーへ結合してから、
+experiments/pl_comparison.pyで9指標の対応ありbootstrap比較と`pl_residual_segments_v1`の残差を組み立て、
+`pl_variant_comparison` v1の`report.json`を`publish_directory`で新しいディレクトリへ公開する。
+出力は評価・datamart・`processed_root`の中を拒否する。進捗はstderr、公開後の要約1行はstdoutへ出し、
+失敗は終了コード1、Ctrl+Cは130とし、どちらでもstagingを残さない。importとhelpは
+configuration/pl_comparison.pyとmodels/experiments/pl_comparison.pyを読み込まない。
 ADR-038の`model train-pl`はcli/pl_training.pyが、configuration/pl_training.pyで合成した`configs/pl_training/`の設定を読む。出力・設定・固定したdatamartのmanifest・列とvariant・年・LightGBMの予約キーを全体の読込より先に検査し、出典を記録してからdatamartを読み、最終学習を行う。stagingに書いた成果物を読み直してvalidのスコアの一致を確かめてから、`publish_directory`で公開する。stdoutには要約1行（manifestのSHA-256を含む）を出す。helpとimportは設定・学習・成果物のモジュールとLightGBMを読まない。
 ADR-039の`model predict-pl-live`はcli/pl_prediction.pyが、`read_pl_model`でモデルを読み、固定snapshotの`NL_RA_RACE`・`NL_SE_RACE_UMA`を固定して対象日の出馬表を`label_free_target_cards`で正規化し、`jra_flat_graded_stakes_v1`の重賞を決める。`--output`を作る前に、出力・SHA-256・モデル・snapshot・最も早いfreezeとラベルの境界を検査する。その後、freezeの早い順に`--poll-interval-seconds`ごとに`<features-root>/<race_id>/`の出現を見て、`read_reference_prediction_features`で読み、snapshotの一致と特徴量の保留を確かめ、experiments/pl_prediction.pyで予測を組み立て、`<output>/<race_id>/prediction.json`を`publish_directory`で公開する。1レースの読込・検査の失敗はそのレースの保留とし、発売締切（発走2分前）より後になっても公開されない特徴量は保留する。レースごとの結果はstdoutへ1行のJSON、要約はstderrへ出す。致命的な失敗は終了コード1、Ctrl+Cは130で、公開済みのレースは残す。helpとimportは成果物・予測の組立のモジュールとLightGBMを読まない。
 ADR-042の`model evaluate-final-odds`はcli/final_odds_evaluation.pyが、configuration/final_odds_evaluation.pyで合成した`configs/final_odds_evaluation/`の設定を、出力の検査の後、どの表も読む前に検査する。固定snapshotの`NL_RA_RACE`・`NL_HR_PAY`・O1・O2のhashを先に取り、`NL_RA_RACE`・`NL_HR_PAY`を期間・venue限定で読み、`jra_flat_graded_stakes_v1`を判定する。年ごとにO1・O2を`publication_reader`の`scan`→`select_publication_pairs`→`read_pairs`で読み、`build_race_observations`で観測を組み立てる。最後に`manifest()`でhashを再確認し、評価を実行して`report.json`だけを`publish_directory`で公開する。進捗は表と年ごとにstderrへ、要約1行はstdoutへ出す。失敗は終了コード1、Ctrl+Cは130で、stagingを残さない。helpとimportは設定・評価・補正・指標のモジュールを読まない。
-ADR-043の`model backtest-betting`はcli/betting_backtest.pyが、configuration/betting_backtest.pyで合成した`configs/betting_backtest/`の設定を、出力の検査の後に検査する。出力が`processed_root`・PLの評価のディレクトリと同じかその中なら拒否し、PLの評価の`report.json`・`predictions.parquet`のSHA-256を照合して、reportから固定snapshotとdatamartを決める。出力がdatamart・固定snapshotの中でも、`predictions.parquet`とsnapshotの表を読む前に拒否する。固定snapshotの`NL_RA_RACE`・`NL_SE_RACE_UMA`・`NL_HR_PAY`・O1のhashを先に取り、`NL_RA_RACE`がPLの評価の重賞の出典と一致することを確かめる。datamartの保留の理由を読み、予測を`finish_position`なしの候補用の投影と、ADR-044の合成の当てはめ用の投影（`finish_position`を含む7列）で、`predictions.parquet`の2回のhashの照合の間に読む。`NL_RA_RACE`・`NL_HR_PAY`を期間・venue限定で、`NL_SE_RACE_UMA`をtest年の重賞だけ読み、年ごとにO1をADR-042と同じ2 passで読んで、全レースの`place_mid`・`place_low`の的中を組み立てる（O2は読まない）。バックテストを実行し、`report.json`・`bets.parquet`・`races.parquet`を`publish_directory`で公開する。進捗はstderrへ、要約1行はstdoutへ出す。失敗は終了コード1、Ctrl+Cは130で、stagingを残さない。importは設定・方策・指標・入力の整形のモジュールと重い外部ライブラリを読まず、helpは設定・方策・指標・入力の整形のモジュールを読まない。
+ADR-043の`model backtest-betting`はcli/betting_backtest.pyが、configuration/betting_backtest.pyで合成した`configs/betting_backtest/`の設定を、出力の検査の後に検査する。出力が`processed_root`・PLの評価のディレクトリと同じかその中なら拒否し、PLの評価の`report.json`・`predictions.parquet`のSHA-256を照合して、reportから固定snapshotとdatamartを決める。`sizing: joint`で、選んだvariantの`score_mode`・`temperature_mode`が既定（`shared`・`single`）でなければ、ここで拒否する（ADR-053 Amendment 1）。出力がdatamart・固定snapshotの中でも、`predictions.parquet`とsnapshotの表を読む前に拒否する。固定snapshotの`NL_RA_RACE`・`NL_SE_RACE_UMA`・`NL_HR_PAY`・O1のhashを先に取り、`NL_RA_RACE`がPLの評価の重賞の出典と一致することを確かめる。datamartの保留の理由を読み、予測を`finish_position`なしの候補用の投影と、ADR-044の合成の当てはめ用の投影（`finish_position`を含む7列）で、`predictions.parquet`の2回のhashの照合の間に読む。`NL_RA_RACE`・`NL_HR_PAY`を期間・venue限定で、`NL_SE_RACE_UMA`をtest年の重賞だけ読み、年ごとにO1をADR-042と同じ2 passで読んで、全レースの`place_mid`・`place_low`の的中を組み立てる（O2は読まない）。バックテストを実行し、`report.json`・`bets.parquet`・`races.parquet`を`publish_directory`で公開する。進捗はstderrへ、要約1行はstdoutへ出す。失敗は終了コード1、Ctrl+Cは130で、stagingを残さない。importは設定・方策・指標・入力の整形のモジュールと重い外部ライブラリを読まず、helpは設定・方策・指標・入力の整形のモジュールを読まない。
 ADR-045の`model fit-betting-estimator`はcli/betting_backtest.pyが、バックテストの`report.json`をSHA-256で照合し、その`config`を`configuration/betting_backtest.py`と同じ規則で検査して設定とする（設定ファイルを持たず、reportの絶対パスは使わない）。出力が`--backtest`・`--processed-root`・`--pl-evaluation`・固定snapshotと同じかその中なら拒否する。PLの評価の2ファイルのSHA-256と、固定snapshotの`NL_RA_RACE`・`NL_HR_PAY`・O1のhashをreportの記録と照合してから、合成の当てはめ用の予測と、バックテストと同じ関数で最後のtest年までの的中と重賞の集合を読む。成果物をstagingに書いて読み直し、全的中の推定値と係数が一致することを確かめてから`publish_directory`で公開する。stdoutには要約1行（manifestのSHA-256・`target_year`・方法）を出す。失敗は終了コード1、Ctrl+Cは130で、stagingを残さない。
 ADR-045の`model propose-bets-live`はcli/pl_prediction.pyが、成果物の`target_year`が`--date`の年と一致することとPLのモデル、推定器を計測したPLの評価のvariantとPLモデルのvariantの名前が一致すること（ADR-051）を起動時に確かめ、`predict-pl-live`と同じ出馬表の重賞を同じ監視のループ（未公開の保留を引数で受け取る）で見る。起動時に`--ledger`の台帳を検査し、`plan_race_day`が返す発走時刻のわかる重賞から、各重賞の確認の要求時刻（先に発走する重賞の発売締切か当日0時（JST））を決める。予測が公開され、台帳を1回読んで検査に通り確認が要求時刻に届いたときだけ計算し、その読込の台帳を購入案に使う。届かなければ発売締切まで待ち、締切で`ledger_unavailable`・`ledger_invalid`・`ledger_unconfirmed`として保留する。`<predictions-root>/<race_id>/prediction.json`を1回だけ読んでhashと解析を同じバイト列で行い、特徴量を予測が記録するmanifestのSHA-256で読み、レース別の取得のversionを`read_race_version`でO1だけ読んで、experiments/bet_proposal.pyで購入案を組み立て、`<output>/<race_id>/proposal.json`を公開する。1レースの読込・検査・公開の失敗（`OSError`・`ValueError`を含む。公開の失敗は`publish_failed`）はそのレースの保留とし、発売締切までに公開されない予測は`prediction_not_published`で保留する。helpとimportは成果物・購入案・台帳のモジュールとLightGBMを読まない。
 ADR-046の`model record-purchases`はcli/purchase_ledger.pyが、時計を1回読んで`--bet`の購入と確認の行を台帳へ追記する。台帳は`--create`のときだけ排他的に作り、既存の台帳は読んだ内容のまま変わっていないときだけdata/storage/file_replacer.pyで原子的に置き換える。stdoutに要約1行、上限を超えた累計の警告をstderrへ出す。失敗は終了コード1で台帳を変えない。Ctrl+Cは130で、置換の後に割り込まれた場合は台帳を書いたことを、それ以外は台帳が変わっていないことをstderrに出す。台帳を書くのはこのCLIだけで、`propose-bets-live`は読むだけである。helpとimportは台帳と置換のモジュールを読まない。

@@ -223,6 +223,14 @@ def test_train_pl_drops_the_excluded_columns_and_keeps_the_datamart_order(
         (("train_start_year=2023",), "outside the datamart target period"),
         (("+lightgbm.objective=lambdarank",), "reserved"),
         (("+lightgbm.boosting=dart",), "gbdt"),
+        (
+            ("+variant.temperature_mode=per_stage",),
+            "variant must contain name and excluded_columns",
+        ),
+        (
+            ("+variant.score_mode=first_stage_offset",),
+            "variant must contain name and excluded_columns",
+        ),
         ((), "excludes every column"),
     ],
 )

@@ -10,8 +10,16 @@ from numbers import Real
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from models.betting.joint_kelly import (
+    RaceOutcomeDistribution,
+    outcome_payout_multipliers,
+    outcome_probability,
+    solve_joint_kelly,
+)
+
 BetType = Literal["win", "place"]
 RaceOutcome = Literal["purchased", "no_eligible_bet", "budget_exhausted"]
+Sizing = Literal["independent", "joint"]
 JST = ZoneInfo("Asia/Tokyo")
 MAX_HORSE_NUMBER = 28
 
@@ -134,6 +142,8 @@ def decide_races(
     policy: BettingPolicy | None = None,
     annual_spent_yen: Mapping[int, int] | None = None,
     race_spent_yen: Mapping[str, int] | None = None,
+    sizing: Sizing = "independent",
+    outcome_distributions: Mapping[str, RaceOutcomeDistribution] | None = None,
 ) -> tuple[RaceDecision, ...]:
     """Return one decision per race with candidates, under the annual and race limits.
 
@@ -145,12 +155,18 @@ def decide_races(
     Both mappings default to no prior spending and are not modified.  A race
     over its remaining cap has every requested stake proportionally reduced and
     rounded down to the configured unit.  Neither refunds nor payouts
-    participate in this policy.
+    participate in this policy. ``sizing="independent"`` is the unchanged
+    default. ``sizing="joint"`` requires ``outcome_distributions`` for every
+    race and maximizes the race-local expected log wealth before applying the
+    same stake and budget rules.
 
     Raises:
         ValueError: If candidates disagree on a race's freeze or repeat a bet, or
-            a spending key or value is malformed or negative.
+            a spending key or value is malformed or negative. In joint sizing,
+            it also rejects missing or inconsistent outcome distributions.
     """
+    if sizing not in ("independent", "joint"):
+        raise ValueError("sizing must be 'independent' or 'joint'")
     selected_policy = BettingPolicy() if policy is None else policy
     _consistent_race_freezes(candidates)
     annual_spent: dict[int, int] = _spending(annual_spent_yen, int, "annual_spent_yen")
@@ -167,10 +183,18 @@ def decide_races(
         ):
             group.append(ordered[index])
             index += 1
-        requested = [
-            bet for item in group if (bet := requested_bet(item, selected_policy)) is not None
-        ]
         race_id, freeze_at = candidate.race_id, candidate.freeze_at
+        requested = (
+            _joint_requested_bets(
+                group,
+                selected_policy,
+                outcome_distributions=outcome_distributions,
+            )
+            if sizing == "joint"
+            else [
+                bet for item in group if (bet := requested_bet(item, selected_policy)) is not None
+            ]
+        )
         if not requested:
             decisions.append(RaceDecision(race_id, freeze_at, "no_eligible_bet", False, ()))
             continue
@@ -191,6 +215,73 @@ def decide_races(
         annual_spent[year] = annual_spent.get(year, 0) + sum(bet.stake_yen for bet in funded)
         decisions.append(RaceDecision(race_id, freeze_at, "purchased", scaled, tuple(funded)))
     return tuple(decisions)
+
+
+def _joint_requested_bets(
+    candidates: Sequence[BetCandidate],
+    policy: BettingPolicy,
+    *,
+    outcome_distributions: Mapping[str, RaceOutcomeDistribution] | None,
+) -> list[Bet]:
+    race_id = candidates[0].race_id
+    if outcome_distributions is None or race_id not in outcome_distributions:
+        raise ValueError("joint sizing requires an outcome distribution for every race")
+    distribution = outcome_distributions[race_id]
+    if not isinstance(distribution, RaceOutcomeDistribution):
+        raise ValueError("outcome distributions must contain RaceOutcomeDistribution values")
+
+    eligible: list[tuple[BetCandidate, float, float]] = []
+    for candidate in candidates:
+        top_n = 1 if candidate.bet_type == "win" else distribution.place_top_n
+        implied_probability = outcome_probability(distribution, candidate.horse_number, top_n=top_n)
+        if abs(candidate.probability - implied_probability) > 1e-6:
+            raise ValueError("candidate probability does not match the outcome distribution")
+        expected_return = candidate.probability * candidate.estimated_odds
+        if expected_return < policy.min_expected_return or candidate.estimated_odds <= 1.0:
+            continue
+        kelly_fraction = (expected_return - 1.0) / (candidate.estimated_odds - 1.0)
+        eligible.append((candidate, expected_return, kelly_fraction))
+
+    if not eligible:
+        return []
+    fractions = solve_joint_kelly(
+        distribution,
+        outcome_payout_multipliers(
+            distribution,
+            horse_numbers=tuple(candidate.horse_number for candidate, _, _ in eligible),
+            top_ns=tuple(
+                1 if candidate.bet_type == "win" else distribution.place_top_n
+                for candidate, _, _ in eligible
+            ),
+            payout_multipliers=tuple(candidate.estimated_odds for candidate, _, _ in eligible),
+        ),
+    )
+    requested: list[Bet] = []
+    for (candidate, expected_return, kelly_fraction), fraction in zip(
+        eligible, fractions, strict=True
+    ):
+        requested_stake = _floor_to_unit(
+            policy.kelly_fraction * float(fraction) * policy.bankroll_yen,
+            policy.unit_yen,
+        )
+        if requested_stake == 0:
+            continue
+        requested.append(
+            Bet(
+                race_id=candidate.race_id,
+                freeze_at=candidate.freeze_at,
+                bet_type=candidate.bet_type,
+                horse_number=candidate.horse_number,
+                probability=candidate.probability,
+                freeze_odds=candidate.freeze_odds,
+                estimated_odds=candidate.estimated_odds,
+                expected_return=expected_return,
+                kelly_fraction=kelly_fraction,
+                requested_stake_yen=requested_stake,
+                stake_yen=requested_stake,
+            )
+        )
+    return requested
 
 
 def requested_bet(candidate: BetCandidate, policy: BettingPolicy) -> Bet | None:
@@ -307,6 +398,7 @@ __all__ = [
     "BettingPolicy",
     "RaceDecision",
     "RaceOutcome",
+    "RaceOutcomeDistribution",
     "decide_races",
     "place_probability",
     "select_bets",

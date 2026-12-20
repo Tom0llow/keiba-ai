@@ -112,6 +112,31 @@ datamartは閉じた数値列36列（freeze時点の単勝オッズ`market_chara
 - 根拠: 最終モデルの欠損の検査（ADR-038 Decision 3・4）は、NaNをLightGBMの欠損として扱う既定の動作を前提とする。
   評価と最終学習の引数を同じに保つ（ADR-038 Decision 2）ため、評価でもこの2つを変えられないようにした。
 
+### Amendment 3: 着順の段ごとの温度を評価のvariantで選べるようにする（2026-12-06）
+
+- 2026-12-06に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #49、
+  [ADR-055](ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)。
+- Decision 6の既定（validのtop-3 PLのレース平均NLLを最小にする1つの温度）は変えない。
+- 評価のvariantは任意のキー`temperature_mode`で`per_stage`を選べる。`per_stage`では、1〜3着の段ごとの温度を、
+  各段のvalidのレース平均NLLを同じ黄金分割で最小にして決める。校正後の指標・確率・校正表・予測表の確率に、その温度を使う。
+  省略と`single`は今までと同じである。
+- 追加する項目は次のとおりで、どれもformat_version 1の範囲内である。
+  - reportの`variants[].temperature_mode`
+  - reportの`folds[].variants.<name>.stage_temperatures`（`single`ではnull）
+  - `predictions.parquet`の`stage1_temperature`・`stage2_temperature`・`stage3_temperature`
+
+  `temperature`は、どのmodeでも今までの1つの温度である。
+- Decision 11の「補正は#49で決める」は、ADR-055で評価の比較までを決めた。運用への反映は、ADR-054のStage Aに合格した場合だけ、
+  別のタスクで決める。
+
+### Amendment 4: 着順の段の追加スコアを評価variantで選べるようにする（2026-12-09）
+
+- 2026-12-09に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #84、#49、#127。
+- Decision 2の既定は、1頭に1つのスコアを1〜3着のすべての段で使うことのままとする。評価のvariantでは任意の`score_mode`を選べ、値は`shared`、`first_stage_offset`、`first_third_stage_offsets`の3つとし、省略時は`shared`とする。
+- `shared`は既存の1次元の経路と同じ値を出す。その他の方式では、共通のスコア`s`に段の追加スコアを加え、`StageScores`で1着・2着・3着の段のスコアを表す。公開の`stage_offset_derivatives`を加える。
+- `fit_native_pl_booster`は`score_mode`を受け取り、予約キー`num_class`・`num_classes`を加える。これらのキーは`shared`でも拒否する。最終学習と当日の予測は変えず、最終学習は`shared`以外を拒否する。
+- `report.variants[]`には`score_mode`を加え、`predictions.parquet`の`score`の直後に`first_stage_offset`・`third_stage_offset`を加える。どれも`pl_probability_evaluation`のformat_version 1の範囲内とし、既存の列の名前・型・値は変えない。
+
 ---
 
 ## Rationale
@@ -314,3 +339,6 @@ Reason not selected:
 | 2026-11-12 | Accepted | ADR-038が、同じ学習の手順で最終モデルを学習し、成果物として保存することを決めた。評価（`model evaluate-pl`）は引き続きモデルを永続化しない |
 | 2026-11-21 | Accepted | Amendment 2: ADR-038で加えた予約キー`use_missing`・`zero_as_missing`が評価の`model evaluate-pl`にも効くことを記録（#72） |
 | 2026-11-26 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-and-decide-at-the-yearly-rebuild.md)が閉じた数値列に8列を加え（36列→44列）、評価のvariantに元の36列の`without_added_columns`と列群ごとのablationを加えた。この記録の「36列」の`all_columns`は、以後の`without_added_columns`と同じ入力である（#83） |
+| 2026-11-28 | Accepted | [ADR-052](ADR-052-compare-pl-variants-and-residuals.md): 公開済み評価からvariant同士を比較し、固定区分ごとの残差を求める事後分析を追加（#120） |
+| 2026-12-06 | Accepted | Amendment 3: 評価のvariantで着順の段ごとの温度（`temperature_mode: per_stage`）を選べるようにし、reportと予測表に段ごとの温度を追加（#49、[ADR-055](ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)） |
+| 2026-12-09 | Accepted | Amendment 4: 評価のvariantで段の追加スコア（`score_mode`）を選べるようにし、`StageScores`、予約キー、reportと予測表の追加項目を決定（#84、#49、#127） |

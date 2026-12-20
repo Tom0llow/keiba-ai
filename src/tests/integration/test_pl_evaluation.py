@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import pyarrow as pa
@@ -18,7 +19,12 @@ from models.experiments.pl_evaluation import (
     PLVariant,
     evaluate_pl,
 )
-from models.probability.plackett_luce import RaceLayout
+from models.probability.plackett_luce import (
+    RaceLayout,
+    StageScores,
+    StageTemperatures,
+    top3_marginal_probabilities,
+)
 from models.serialization.race_subsets import JRA_FLAT_GRADED_STAKES_V1
 from tests.pl_fixtures import pl_parameters, synthetic_race_arrays
 
@@ -61,6 +67,7 @@ def test_evaluation_reports_every_variant_fold_and_the_market_complete_compariso
     report = result.report
     variants = cast(list[dict[str, object]], report["variants"])
     assert [variant["name"] for variant in variants] == ["all_columns", "without_market"]
+    assert [variant["temperature_mode"] for variant in variants] == ["single", "single"]
     assert variants[1]["feature_names"] == ["signal", "noise"]
     folds = cast(list[dict[str, object]], report["folds"])
     assert [fold["test_year"] for fold in folds] == [2022, 2023]
@@ -97,6 +104,27 @@ def test_predictions_follow_the_schema_and_leave_incomplete_market_q_null() -> N
     predictions = evaluate_pl(arrays, _settings(), race_subsets=_NO_GRADED_RACES).predictions
 
     assert predictions.schema.equals(PREDICTION_SCHEMA)
+    # The persisted column order is part of the predictions contract (ADR-035, ADR-055, ADR-056).
+    assert predictions.column_names == [
+        "variant",
+        "test_year",
+        "race_id",
+        "horse_id",
+        "finish_position",
+        "score",
+        "first_stage_offset",
+        "third_stage_offset",
+        "temperature",
+        "stage1_temperature",
+        "stage2_temperature",
+        "stage3_temperature",
+        "p_win",
+        "p_top2",
+        "p_top3",
+        "market_win_odds",
+        "market_q",
+        "in_jra_flat_graded_stakes",
+    ]
     assert predictions.num_rows == 2 * sum(
         int(size)
         for size, year in zip(arrays.group_sizes, arrays.years, strict=True)
@@ -109,6 +137,12 @@ def test_predictions_follow_the_schema_and_leave_incomplete_market_q_null() -> N
     assert len(incomplete) == 2
     assert all(row["market_q"] is None for row in rows if row["race_id"] in incomplete)
     assert all(row["market_q"] is not None for row in rows if row["race_id"] not in incomplete)
+    assert all(
+        row["stage1_temperature"] == row["temperature"]
+        and row["stage2_temperature"] == row["temperature"]
+        and row["stage3_temperature"] == row["temperature"]
+        for row in rows
+    )
     for race_id in {row["race_id"] for row in rows}:
         race = [row for row in rows if row["race_id"] == race_id]
         assert sum(row["p_win"] for row in race) == pytest.approx(1.0)
@@ -349,6 +383,115 @@ def test_evaluation_requires_the_predictions_column_subset() -> None:
         evaluate_pl(_arrays(), _settings(), race_subsets={"other": frozenset[str]()})
 
 
+def test_single_temperature_mode_matches_omitted_mode() -> None:
+    arrays = _arrays()
+    implicit = evaluate_pl(arrays, _settings(), race_subsets=_NO_GRADED_RACES)
+    explicit = evaluate_pl(
+        arrays,
+        _settings(
+            variants=(
+                PLVariant("all_columns", temperature_mode="single"),
+                PLVariant("without_market", ("market_feature",), temperature_mode="single"),
+            )
+        ),
+        race_subsets=_NO_GRADED_RACES,
+    )
+
+    assert explicit.report == implicit.report
+    assert explicit.predictions.equals(implicit.predictions)
+    for fold in cast(list[dict[str, object]], implicit.report["folds"]):
+        variants = cast(dict[str, dict[str, object]], fold["variants"])
+        assert all(item["stage_temperatures"] is None for item in variants.values())
+
+
+def test_per_stage_variant_uses_stage_temperatures_for_calibrated_outputs() -> None:
+    arrays = _arrays()
+    progress: list[Mapping[str, object]] = []
+    result = evaluate_pl(
+        arrays,
+        _settings(
+            variants=(
+                PLVariant("single", temperature_mode="single"),
+                PLVariant("per_stage", temperature_mode="per_stage"),
+            )
+        ),
+        race_subsets=_NO_GRADED_RACES,
+        progress=progress.append,
+    )
+
+    folds = cast(list[dict[str, object]], result.report["folds"])
+    for fold in folds:
+        variants = cast(dict[str, dict[str, object]], fold["variants"])
+        single, per_stage = variants["single"], variants["per_stage"]
+        for name in ("feature_names", "best_iteration", "best_valid_nll", "temperature"):
+            assert per_stage[name] == single[name]
+        assert (
+            cast(dict[str, object], per_stage["all_test_races"])["raw"]
+            == cast(dict[str, object], single["all_test_races"])["raw"]
+        )
+        calibrations = cast(list[dict[str, object]], per_stage["stage_temperatures"])
+        assert [calibration["stage"] for calibration in calibrations] == [1, 2, 3]
+        assert all(
+            set(calibration)
+            == {"stage", "temperature", "raw_valid_nll", "calibrated_valid_nll", "at_bound"}
+            for calibration in calibrations
+        )
+
+        rows = [
+            row
+            for row in result.predictions.to_pylist()
+            if row["variant"] == "per_stage" and row["test_year"] == fold["test_year"]
+        ]
+        indexes = [index for index, year in enumerate(arrays.years) if year == fold["test_year"]]
+        expected = arrays.subset(indexes)
+        layout = RaceLayout.from_group_sizes(expected.group_sizes.tolist())
+        temperatures = StageTemperatures(
+            cast(float, rows[0]["stage1_temperature"]),
+            cast(float, rows[0]["stage2_temperature"]),
+            cast(float, rows[0]["stage3_temperature"]),
+        )
+        assert [calibration["temperature"] for calibration in calibrations] == [
+            temperatures.first,
+            temperatures.second,
+            temperatures.third,
+        ]
+        scores = np.asarray([cast(float, row["score"]) for row in rows])
+        metrics = race_probability_metrics(
+            scores, expected.finish_positions, layout, temperature=temperatures
+        )
+        marginals = top3_marginal_probabilities(scores, layout, temperature=temperatures)
+        calibrated = cast(dict[str, object], per_stage["all_test_races"])["calibrated"]
+        for metric in COMPARED_METRICS:
+            assert cast(dict[str, object], calibrated)[metric] == pytest.approx(
+                float(np.mean(getattr(metrics, metric)))
+            )
+        for column, values in (
+            ("p_win", marginals.win),
+            ("p_top2", marginals.top2),
+            ("p_top3", marginals.top3),
+        ):
+            np.testing.assert_allclose([row[column] for row in rows], values, rtol=0.0, atol=1e-12)
+        single_rows = [
+            row
+            for row in result.predictions.to_pylist()
+            if row["variant"] == "single" and row["test_year"] == fold["test_year"]
+        ]
+        assert [row["score"] for row in rows] == [row["score"] for row in single_rows]
+        assert [row["horse_id"] for row in rows] == [row["horse_id"] for row in single_rows]
+
+    stage_progress = [item for item in progress if item["variant"] == "per_stage"]
+    assert stage_progress
+    assert all(
+        {"stage1_temperature", "stage2_temperature", "stage3_temperature"} <= set(item)
+        for item in stage_progress
+    )
+    assert all(
+        not {"stage1_temperature", "stage2_temperature", "stage3_temperature"} & set(item)
+        for item in progress
+        if item["variant"] == "single"
+    )
+
+
 def test_test_finishing_positions_change_only_metrics() -> None:
     arrays = _arrays()
     reversed_test = arrays.finish_positions.copy()
@@ -358,7 +501,14 @@ def test_test_finishing_positions_change_only_metrics() -> None:
             start, stop = offsets[race], offsets[race + 1]
             reversed_test[start:stop] = stop - start + 1 - reversed_test[start:stop]
     changed = replace(arrays, finish_positions=reversed_test)
-    settings = _settings(test_years=(2023,))
+    settings = _settings(
+        test_years=(2023,),
+        variants=(
+            PLVariant("all_columns"),
+            PLVariant("without_market", ("market_feature",)),
+            PLVariant("per_stage", temperature_mode="per_stage"),
+        ),
+    )
     race_subsets = {
         JRA_FLAT_GRADED_STAKES_V1: frozenset(
             race_id
@@ -376,6 +526,9 @@ def test_test_finishing_positions_change_only_metrics() -> None:
         "p_top2",
         "p_top3",
         "temperature",
+        "stage1_temperature",
+        "stage2_temperature",
+        "stage3_temperature",
         "in_jra_flat_graded_stakes",
     ):
         np.testing.assert_array_equal(
@@ -386,11 +539,12 @@ def test_test_finishing_positions_change_only_metrics() -> None:
     altered_fold = cast(dict[str, object], cast(list[object], altered.report["folds"])[0])
     original_variants = cast(dict[str, dict[str, object]], original_fold["variants"])
     altered_variants = cast(dict[str, dict[str, object]], altered_fold["variants"])
-    for variant in ("all_columns", "without_market"):
+    for variant in ("all_columns", "without_market", "per_stage"):
         before = original_variants[variant]
         after = altered_variants[variant]
         assert before["best_iteration"] == after["best_iteration"]
         assert before["temperature"] == after["temperature"]
+        assert before["stage_temperatures"] == after["stage_temperatures"]
         assert before["all_test_races"] != after["all_test_races"]
     original_subsets = cast(dict[str, dict[str, object]], original_fold["subsets"])
     altered_subsets = cast(dict[str, dict[str, object]], altered_fold["subsets"])
@@ -415,3 +569,186 @@ def test_variants_must_exclude_known_columns_and_keep_one_feature() -> None:
         )
     with pytest.raises(ValueError, match="unique"):
         _settings(variants=(PLVariant("same"), PLVariant("same")))
+    with pytest.raises(ValueError, match="temperature_mode"):
+        _settings(
+            variants=(
+                PLVariant(
+                    "bad_mode",
+                    temperature_mode=cast(Literal["single", "per_stage"], "invalid"),
+                ),
+            )
+        )
+    for score_mode in ("invalid", None, ["shared"]):
+        with pytest.raises(ValueError, match="score_mode"):
+            _settings(
+                variants=(
+                    PLVariant(
+                        "bad_score_mode",
+                        score_mode=cast(
+                            Literal["shared", "first_stage_offset", "first_third_stage_offsets"],
+                            score_mode,
+                        ),
+                    ),
+                )
+            )
+
+
+def test_shared_score_mode_matches_omitted_mode_and_persists_zero_offsets() -> None:
+    arrays = _arrays()
+    implicit = evaluate_pl(arrays, _settings(), race_subsets=_NO_GRADED_RACES)
+    explicit = evaluate_pl(
+        arrays,
+        _settings(
+            variants=(
+                PLVariant("all_columns", score_mode="shared"),
+                PLVariant("without_market", ("market_feature",), score_mode="shared"),
+            )
+        ),
+        race_subsets=_NO_GRADED_RACES,
+    )
+
+    assert explicit.report == implicit.report
+    assert explicit.predictions.equals(implicit.predictions)
+    assert [
+        item["score_mode"] for item in cast(list[dict[str, object]], implicit.report["variants"])
+    ] == [
+        "shared",
+        "shared",
+    ]
+    assert np.all(implicit.predictions["first_stage_offset"].to_numpy() == 0.0)
+    assert np.all(implicit.predictions["third_stage_offset"].to_numpy() == 0.0)
+
+
+@pytest.mark.parametrize("score_mode", ["first_stage_offset", "first_third_stage_offsets"])
+@pytest.mark.parametrize("temperature_mode", ["single", "per_stage"])
+def test_stage_offset_variants_reproduce_raw_and_calibrated_predictions(
+    score_mode: Literal["first_stage_offset", "first_third_stage_offsets"],
+    temperature_mode: Literal["single", "per_stage"],
+) -> None:
+    arrays = _arrays()
+    result = evaluate_pl(
+        arrays,
+        _settings(
+            variants=(
+                PLVariant(
+                    "offset",
+                    temperature_mode=temperature_mode,
+                    score_mode=score_mode,
+                ),
+            )
+        ),
+        race_subsets=_NO_GRADED_RACES,
+    )
+
+    assert cast(list[dict[str, object]], result.report["variants"])[0]["score_mode"] == score_mode
+    for fold in cast(list[dict[str, object]], result.report["folds"]):
+        rows = [
+            row
+            for row in result.predictions.to_pylist()
+            if row["variant"] == "offset" and row["test_year"] == fold["test_year"]
+        ]
+        indexes = [index for index, year in enumerate(arrays.years) if year == fold["test_year"]]
+        expected = arrays.subset(indexes)
+        layout = RaceLayout.from_group_sizes(expected.group_sizes.tolist())
+        scores = StageScores.from_stage_offsets(
+            [cast(float, row["score"]) for row in rows],
+            [cast(float, row["first_stage_offset"]) for row in rows],
+            [cast(float, row["third_stage_offset"]) for row in rows],
+        )
+        temperatures = StageTemperatures(
+            cast(float, rows[0]["stage1_temperature"]),
+            cast(float, rows[0]["stage2_temperature"]),
+            cast(float, rows[0]["stage3_temperature"]),
+        )
+        raw = race_probability_metrics(scores, expected.finish_positions, layout)
+        calibrated = race_probability_metrics(
+            scores, expected.finish_positions, layout, temperature=temperatures
+        )
+        marginals = top3_marginal_probabilities(scores, layout, temperature=temperatures)
+        fold_variant = cast(dict[str, object], cast(dict[str, object], fold["variants"])["offset"])
+        # The temperatures are fitted on the validation StageScores (ADR-056 D3): their
+        # temperature-1 NLL equals the early-stopping NLL of the same booster.
+        best_valid_nll = cast(float, fold_variant["best_valid_nll"])
+        single = cast(dict[str, object], fold_variant["temperature"])
+        assert single["raw_valid_nll"] == pytest.approx(best_valid_nll, rel=1e-9)
+        if temperature_mode == "per_stage":
+            stages = cast(list[dict[str, object]], fold_variant["stage_temperatures"])
+            assert sum(cast(float, stage["raw_valid_nll"]) for stage in stages) == pytest.approx(
+                best_valid_nll, rel=1e-9
+            )
+        summaries = cast(dict[str, dict[str, object]], fold_variant["all_test_races"])
+        for name in COMPARED_METRICS:
+            assert summaries["raw"][name] == pytest.approx(float(np.mean(getattr(raw, name))))
+            assert summaries["calibrated"][name] == pytest.approx(
+                float(np.mean(getattr(calibrated, name)))
+            )
+        np.testing.assert_allclose([row["p_win"] for row in rows], marginals.win, atol=1e-12)
+        np.testing.assert_allclose([row["p_top2"] for row in rows], marginals.top2, atol=1e-12)
+        np.testing.assert_allclose([row["p_top3"] for row in rows], marginals.top3, atol=1e-12)
+        if score_mode == "first_stage_offset":
+            assert all(row["third_stage_offset"] == 0.0 for row in rows)
+
+
+def test_stage_offset_test_finishing_positions_change_only_metrics() -> None:
+    arrays = _arrays()
+    changed_positions = arrays.finish_positions.copy()
+    offsets = np.concatenate(([0], np.cumsum(arrays.group_sizes)))
+    for race, year in enumerate(arrays.years):
+        if year == 2023:
+            start, stop = offsets[race], offsets[race + 1]
+            changed_positions[start:stop] = stop - start + 1 - changed_positions[start:stop]
+    settings = _settings(
+        test_years=(2023,),
+        variants=(
+            PLVariant("first", temperature_mode="per_stage", score_mode="first_stage_offset"),
+            PLVariant(
+                "first_third",
+                temperature_mode="per_stage",
+                score_mode="first_third_stage_offsets",
+            ),
+        ),
+    )
+    race_subsets = {JRA_FLAT_GRADED_STAKES_V1: frozenset(arrays.race_ids[-60:])}
+
+    original = evaluate_pl(arrays, settings, race_subsets=race_subsets)
+    altered = evaluate_pl(
+        replace(arrays, finish_positions=changed_positions), settings, race_subsets=race_subsets
+    )
+
+    for name in (
+        "score",
+        "first_stage_offset",
+        "third_stage_offset",
+        "p_win",
+        "p_top2",
+        "p_top3",
+        "temperature",
+        "stage1_temperature",
+        "stage2_temperature",
+        "stage3_temperature",
+    ):
+        np.testing.assert_array_equal(
+            original.predictions[name].to_numpy(), altered.predictions[name].to_numpy()
+        )
+    original_variants = cast(
+        dict[str, dict[str, object]],
+        cast(list[dict[str, object]], original.report["folds"])[0]["variants"],
+    )
+    altered_variants = cast(
+        dict[str, dict[str, object]],
+        cast(list[dict[str, object]], altered.report["folds"])[0]["variants"],
+    )
+    for variant in ("first", "first_third"):
+        assert (
+            original_variants[variant]["best_iteration"]
+            == altered_variants[variant]["best_iteration"]
+        )
+        assert (
+            original_variants[variant]["best_valid_nll"]
+            == altered_variants[variant]["best_valid_nll"]
+        )
+        assert original_variants[variant]["temperature"] == altered_variants[variant]["temperature"]
+        assert (
+            original_variants[variant]["stage_temperatures"]
+            == altered_variants[variant]["stage_temperatures"]
+        )

@@ -80,6 +80,10 @@ def model_backtest_betting(
         # The datamart and the snapshot are known only from the pinned PL report.
         report_bytes = _pinned_bytes(pl_path / "report.json", cast(str, config["pl_report_sha256"]))
         pl_report = _pl_report(report_bytes, cast(str, config["pl_variant"]), settings.test_years)
+        if settings.sizing == "joint" and (
+            pl_report["score_mode"] != "shared" or pl_report["temperature_mode"] != "single"
+        ):
+            raise ValueError("joint sizing requires score_mode shared and temperature_mode single")
         source = cast(dict[str, str], pl_report["source"])
         datamart_path = Path(cast(str, pl_report["datamart_path"]))
         _reject_output_inside(output_path, (datamart_path,))
@@ -262,6 +266,8 @@ def model_fit_betting_estimator(
         if not isinstance(report, dict):
             raise ValueError("backtest report must be a JSON object")
         config = validate_betting_backtest_config(report.get("config"))
+        if config.get("sizing", "independent") != "independent":
+            raise ValueError("fit-betting-estimator requires independent sizing")
         settings = _settings(config)
         # Fail before any row is read when the artifact could not store the bands.
         require_storable_width_bands(settings.place_width_bands)
@@ -379,7 +385,7 @@ def _backtest_inputs(value: object, config: Mapping[str, object]) -> dict[str, o
 
 
 def _settings(config: Mapping[str, object]) -> BettingBacktestSettings:
-    from models.betting.policy import BettingPolicy
+    from models.betting.policy import BettingPolicy, Sizing
     from models.experiments.betting_backtest import BettingBacktestSettings
 
     policy = cast(dict[str, object], config["policy"])
@@ -411,6 +417,7 @@ def _settings(config: Mapping[str, object]) -> BettingBacktestSettings:
         place_width_bands=tuple(
             float(v) for v in cast(list[float], estimation["place_width_bands"])
         ),
+        sizing=cast(Sizing, config.get("sizing", "independent")),
     )
 
 
@@ -448,10 +455,26 @@ def _pl_report(data: bytes, variant: str, test_years: Sequence[int]) -> dict[str
     if report.get("test_years") != list(test_years):
         raise ValueError("PL evaluation test_years differ from the configured test_years")
     variants = report.get("config", {}).get("variants")
-    if not isinstance(variants, list) or variant not in [
-        item.get("name") for item in variants if isinstance(item, dict)
-    ]:
+    selected = (
+        next(
+            (item for item in variants if isinstance(item, dict) and item.get("name") == variant),
+            None,
+        )
+        if isinstance(variants, list)
+        else None
+    )
+    if selected is None:
         raise ValueError(f"PL evaluation has no variant {variant!r}")
+    score_mode = selected.get("score_mode", "shared")
+    temperature_mode = selected.get("temperature_mode", "single")
+    if not isinstance(score_mode, str) or score_mode not in {
+        "shared",
+        "first_stage_offset",
+        "first_third_stage_offsets",
+    }:
+        raise ValueError("PL evaluation has an invalid selected variant score_mode")
+    if not isinstance(temperature_mode, str) or temperature_mode not in {"single", "per_stage"}:
+        raise ValueError("PL evaluation has an invalid selected variant temperature_mode")
     try:
         source = report["race_subsets"]["jra_flat_graded_stakes_v1"]["source"]
         datamart_path = report["config"]["datamart_path"]
@@ -470,6 +493,8 @@ def _pl_report(data: bytes, variant: str, test_years: Sequence[int]) -> dict[str
         "source": source,
         "datamart_path": datamart_path,
         "datamart_manifest_sha256": manifest_sha256,
+        "score_mode": score_mode,
+        "temperature_mode": temperature_mode,
     }
 
 

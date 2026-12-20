@@ -1,0 +1,19 @@
+defaults:
+  - measure
+  - _self_
+# Exploratory Stage A (ADR-054 Amendment 1, ADR-056): train from 2006, test 2021-2025, the shared
+# score with one temperature versus two stage-offset score modes with per-stage temperatures on the
+# same 36 columns. Run with lightgbm.seed 0 and 1.
+# Pass processed_root, datamart_path and datamart_manifest_sha256 with --override.
+test_years: [2021, 2022, 2023, 2024, 2025]
+variants:
+  - name: all_columns
+    excluded_columns: []
+  - name: all_columns_first_stage_offset
+    excluded_columns: []
+    temperature_mode: per_stage
+    score_mode: first_stage_offset
+  - name: all_columns_first_third_stage_offsets
+    excluded_columns: []
+    temperature_mode: per_stage
+    score_mode: first_third_stage_offsets

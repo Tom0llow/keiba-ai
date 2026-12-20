@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -85,7 +86,12 @@ def _write_snapshot(
     }
 
 
-def _write_datamart(path: Path, snapshot: dict[str, object]) -> str:
+def _write_datamart(
+    path: Path,
+    snapshot: dict[str, object],
+    *,
+    feature_values: Callable[[int, int, int], Mapping[str, float]] | None = None,
+) -> str:
     """Write a valid three-year datamart with the rich fixture's columns and contract."""
     raw = rich_raw_input()
     raw["snapshot"] = snapshot
@@ -153,6 +159,8 @@ def _write_datamart(path: Path, snapshot: dict[str, object]) -> str:
                 row[MARKET_COLUMN] = float(odds[horse])
                 if race == 0 and horse == 0:
                     row[MARKET_COLUMN] = None
+                if feature_values is not None:
+                    row.update(feature_values(year, race, horse))
                 for group in builder.available_at_groups:
                     row[f"{group}__available_at"] = freeze
                 rows.append(row)
@@ -268,6 +276,12 @@ def test_evaluate_pl_publishes_report_and_predictions(tmp_path: Path) -> None:
         row["in_jra_flat_graded_stakes"] is (row["race_id"] in graded_test_ids)
         for row in predictions.to_pylist()
     )
+    assert all(
+        row["stage1_temperature"] == row["temperature"]
+        and row["stage2_temperature"] == row["temperature"]
+        and row["stage3_temperature"] == row["temperature"]
+        for row in predictions.to_pylist()
+    )
     assert "phase=publish" in result.stderr
 
 
@@ -350,6 +364,11 @@ def test_evaluate_pl_rejects_changed_snapshot_table_before_datamart_read(
         (("train_start_year=2023",), "outside the datamart target period"),
         (("+lightgbm.objective=lambdarank",), "reserved"),
         (("+lightgbm.boosting=dart",), "gbdt"),
+        (
+            ("variants=[{name:bad,excluded_columns:[],temperature_mode:not_a_mode}]",),
+            "temperature_mode",
+        ),
+        (("variants=[{name:bad,excluded_columns:[],temperature_mode:null}]",), "temperature_mode"),
         ((), "leaves no feature column"),
     ],
 )
@@ -381,6 +400,67 @@ def test_evaluate_pl_failures_leave_no_output_or_staging(
     assert result.exit_code == 1
     assert message in result.stderr
     assert sorted(path.name for path in tmp_path.iterdir()) == ["datamart", "processed"]
+
+
+@pytest.mark.parametrize("score_mode", ["null", "unknown"])
+def test_evaluate_pl_rejects_invalid_score_mode_before_reading_the_datamart(
+    tmp_path: Path, score_mode: str
+) -> None:
+    datamart = tmp_path / "datamart"
+    processed_root = tmp_path / "processed"
+    race_ids = [f"{year}0101010101{race + 1:02d}" for year in YEARS for race in range(30)]
+    digest = _write_datamart(datamart, _write_snapshot(processed_root, race_ids))
+
+    with patch(
+        "make_datamart.tables.reference.read_reference_datamart",
+        side_effect=AssertionError("datamart was read before score_mode validation"),
+    ) as full_read:
+        result = _invoke(
+            tmp_path / "evaluation",
+            _overrides(
+                datamart,
+                digest,
+                processed_root,
+                f"variants=[{{name:bad,excluded_columns:[],score_mode:{score_mode}}}]",
+            ),
+        )
+
+    full_read.assert_not_called()
+    assert result.exit_code == 1
+    assert "score_mode" in result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["datamart", "processed"]
+
+
+def test_evaluate_pl_accepts_every_score_and_temperature_mode_combination(tmp_path: Path) -> None:
+    datamart = tmp_path / "datamart"
+    processed_root = tmp_path / "processed"
+    race_ids = [f"{year}0101010101{race + 1:02d}" for year in YEARS for race in range(30)]
+    digest = _write_datamart(datamart, _write_snapshot(processed_root, race_ids))
+    modes = (
+        ("single", "shared"),
+        ("per_stage", "shared"),
+        ("single", "first_stage_offset"),
+        ("per_stage", "first_stage_offset"),
+        ("single", "first_third_stage_offsets"),
+        ("per_stage", "first_third_stage_offsets"),
+    )
+    variants = ",".join(
+        "{name:mode_"
+        f"{index},excluded_columns:[],temperature_mode:{temperature_mode},score_mode:{score_mode}"
+        + "}"
+        for index, (temperature_mode, score_mode) in enumerate(modes)
+    )
+
+    result = _invoke(
+        tmp_path / "evaluation",
+        _overrides(datamart, digest, processed_root, f"variants=[{variants}]"),
+    )
+
+    assert result.exit_code == 0, result.output
+    report = json.loads((tmp_path / "evaluation" / "report.json").read_text(encoding="utf-8"))
+    assert [
+        (variant["temperature_mode"], variant["score_mode"]) for variant in report["variants"]
+    ] == list(modes)
 
 
 def test_evaluate_pl_rejects_existing_output_and_unresolved_settings(tmp_path: Path) -> None:
@@ -468,6 +548,97 @@ def test_measure_profile_resolves_the_full_period_folds_and_the_ablation_variant
         "without_signed_gap",
         "without_top3_rate",
     ]
+    assert all(
+        "temperature_mode" not in variant
+        for variant in cast(list[dict[str, object]], config["variants"])
+    )
+
+
+def test_stage_temperatures_profile_compares_one_and_per_stage_temperatures_on_2021_to_2025() -> (
+    None
+):
+    measure = load_pl_evaluation_config(CONFIGS, config_name="measure", overrides=_BASE)
+    config = load_pl_evaluation_config(CONFIGS, config_name="stage_temperatures", overrides=_BASE)
+
+    assert config["train_start_year"] == 2006
+    assert config["test_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert config["variants"] == [
+        {"name": "all_columns", "excluded_columns": []},
+        {
+            "name": "all_columns_stage_temperatures",
+            "excluded_columns": [],
+            "temperature_mode": "per_stage",
+        },
+    ]
+    for key in (
+        "lightgbm",
+        "num_boost_round",
+        "early_stopping_rounds",
+        "temperature_bounds",
+        "probability_chunk_races",
+        "bootstrap",
+        "probability_bands",
+        "odds_bands",
+    ):
+        assert config[key] == measure[key]
+
+
+def test_stage_offsets_profile_compares_the_shared_score_with_two_offset_modes_on_2021_to_2025() -> (
+    None
+):
+    measure = load_pl_evaluation_config(CONFIGS, config_name="measure", overrides=_BASE)
+    config = load_pl_evaluation_config(CONFIGS, config_name="stage_offsets", overrides=_BASE)
+
+    assert config["train_start_year"] == 2006
+    assert config["test_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert config["variants"] == [
+        {"name": "all_columns", "excluded_columns": []},
+        {
+            "name": "all_columns_first_stage_offset",
+            "excluded_columns": [],
+            "temperature_mode": "per_stage",
+            "score_mode": "first_stage_offset",
+        },
+        {
+            "name": "all_columns_first_third_stage_offsets",
+            "excluded_columns": [],
+            "temperature_mode": "per_stage",
+            "score_mode": "first_third_stage_offsets",
+        },
+    ]
+    for key in (
+        "lightgbm",
+        "num_boost_round",
+        "early_stopping_rounds",
+        "temperature_bounds",
+        "probability_chunk_races",
+        "bootstrap",
+        "probability_bands",
+        "odds_bands",
+    ):
+        assert config[key] == measure[key]
+
+
+@pytest.mark.parametrize(
+    ("override", "expected"),
+    [
+        (
+            "variants=[{name:single,excluded_columns:[]},{name:per_stage,excluded_columns:[],temperature_mode:per_stage}]",
+            ["single", "per_stage"],
+        ),
+        (
+            "variants=[{name:single,excluded_columns:[],temperature_mode:single}]",
+            ["single"],
+        ),
+    ],
+)
+def test_pl_evaluation_config_accepts_optional_temperature_mode(
+    override: str, expected: list[str]
+) -> None:
+    config = load_pl_evaluation_config(CONFIGS, config_name="measure", overrides=(*_BASE, override))
+
+    variants = cast(list[dict[str, object]], config["variants"])
+    assert [variant.get("temperature_mode", "single") for variant in variants] == expected
 
 
 @pytest.mark.parametrize(
@@ -485,6 +656,14 @@ def test_measure_profile_resolves_the_full_period_folds_and_the_ablation_variant
         ("bootstrap.seed=-1", "non-negative"),
         ("num_boost_round=0", "positive integer"),
         ("variants=[{name:a,excluded_columns:[]},{name:a,excluded_columns:[]}]", "unique"),
+        ("variants=[{name:a,excluded_columns:[],unexpected:true}]", "only"),
+        ("variants=[{name:a,excluded_columns:[],temperature_mode:null}]", "temperature_mode"),
+        ("variants=[{name:a,excluded_columns:[],temperature_mode:other}]", "temperature_mode"),
+        (
+            "variants=[{name:a,excluded_columns:[],temperature_mode:[per_stage]}]",
+            "temperature_mode",
+        ),
+        ("variants=[{name:a,excluded_columns:[],temperature_mode:{a:1}}]", "temperature_mode"),
     ],
 )
 def test_pl_evaluation_config_rejects_invalid_values(override: str, message: str) -> None:

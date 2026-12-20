@@ -28,9 +28,23 @@ uv run python src/main.py model evaluate-pl --config-name measure --override pro
   test年−2より後の場合、全列を除くvariantがある場合は、datamartの全体の読込の前に評価を開始しない。
 - variantは`all_columns`（全36列）と`without_market`（`market_characteristics__market_win_odds`を除く35列）。
   どちらも$q_i$との比較には同じ単勝オッズ列を使う。
+- variantには任意のキー`temperature_mode`（`single`か`per_stage`。省略時は`single`）を書ける。`per_stage`では、
+  手順4で段ごとの温度も求め、校正後の確率と指標に使う（ADR-035 Amendment 3、ADR-055）。nullや他の値は、datamartを読む前に拒否する。
+- variantには任意のキー`score_mode`（`shared`・`first_stage_offset`・`first_third_stage_offsets`。省略時は`shared`）も書ける
+  （ADR-035 Amendment 4、ADR-056）。`shared`は1頭1スコアである。`first_stage_offset`は共通のスコア$s$と1着の段の追加スコア$d_1$の
+  2出力を学習し、段のスコアを$(s+d_1, s, s)$とする。`first_third_stage_offsets`は3着の段の追加スコア$d_3$も持つ3出力で、
+  $(s+d_1, s, s+d_3)$とする。`temperature_mode`とは独立に組み合わせられ、nullや他の値はdatamartを読む前に拒否する。
+- 段階3の比較（ADR-054）には`stage_temperatures.yaml`を使う。`measure.yaml`を継承し、test_yearsを2021〜2025にして、
+  `all_columns`（`single`）と`all_columns_stage_temperatures`（`per_stage`）の2 variantを持つ。seed 1は`--override lightgbm.seed=1`で指定する。
+  結果は[段ごとの温度の比較](pl-stage-temperatures.md)にある。
+- 段の追加スコアの比較（ADR-054 Amendment 1の探索的Stage A）には`stage_offsets.yaml`を使う。`measure.yaml`を継承し、
+  test_yearsを2021〜2025にして、`all_columns`（`shared`・`single`）、`all_columns_first_stage_offset`、
+  `all_columns_first_third_stage_offsets`（どちらも`per_stage`）の3 variantを持つ。
+  結果は[段の追加スコアの比較](pl-stage-offsets.md)にある。
 - `--output`は存在しない新しいパスで、親が存在することを要求する。進捗はstderrに
   `phase=fold variant=<name> test_year=<YYYY> best_iteration=<n> temperature=<T> fold_seconds=<s> seconds=<s>`の形で出る。
   `fold_seconds`はそのvariant×foldの学習・校正・採点の時間、`seconds`はどの行でもコマンドの開始からの経過時間である。
+  `per_stage`のvariantの行には、`stage1_temperature`〜`stage3_temperature`も出る。
   公開に成功した後だけ、stdoutへ要約1行が出る。失敗した場合（Ctrl+Cを含む）は出力もstagingも残らない。
 
 ## 手順
@@ -41,8 +55,10 @@ uv run python src/main.py model evaluate-pl --config-name measure --override pro
    続けてdatamartをmanifestのSHA-256で固定して読み、hash・schema・時点・ラベル境界を検証する（21群は再計算しない）。
 2. test年ごとに、train・valid・testのレースを年（`scheduled_start_at`のJST）で分ける。
    `label_usable_after`がvalid（またはtest）の最初のfreeze以後のtrain（またはvalid）のレースを除く。
-3. trainで学習し、validのレース平均top-3 NLLでearly stoppingする。
-4. validのtop-3 NLLを最小にする単一の温度$T$を求める。
+3. trainで学習し、validのレース平均top-3 NLLでearly stoppingする。`shared`以外では、すべての出力を同じ設定と反復数で学習し
+   （反復ごとに木が出力の数だけ）、early stoppingは温度1の段のスコアのNLLで行う。
+4. validのtop-3 NLLを最小にする単一の温度$T$を求める。`per_stage`のvariantでは、さらに段$k$ごとに、validの段$k$のレース平均NLLを
+   同じ黄金分割で最小にする温度$T_k$を求める（段$k$では$s/T_k$を使う）。`shared`以外では、段$k$のスコア$x^{(k)}$を$T$または$T_k$で割る。
 5. testで、校正前（raw）と校正後（calibrated）の確率と指標を出す。市場完全レース（全馬の単勝オッズが
    有限かつ正）では$q_i$と、連勝式は$q_i$からのHarville展開と比べる。testの着順は採点だけに使う。
 
@@ -52,7 +68,9 @@ uv run python src/main.py model evaluate-pl --config-name measure --override pro
 <output>/
 ├─ report.json          # 設定、datamart・部分集合の識別、provenance、foldごと・pooledの指標・比較・校正表
 └─ predictions.parquet  # testの馬ごと: variant、test_year、race_id、horse_id、finish_position、
-                        # score、temperature、p_win・p_top2・p_top3（校正後）、market_win_odds、market_q、
+                        # score、first_stage_offset・third_stage_offset、
+                        # temperature、stage1_temperature・stage2_temperature・stage3_temperature、
+                        # p_win・p_top2・p_top3（校正後）、market_win_odds、market_q、
                         # in_jra_flat_graded_stakes
 ```
 
@@ -73,6 +91,13 @@ uv run python src/main.py model evaluate-pl --config-name measure --override pro
   （`model_better`・`market_better`・`inconclusive`）である。校正表は馬を等しい重みとする。
 - `market_q`は市場完全でないレースではnullである。
 - `predictions.parquet`の`in_jra_flat_graded_stakes`はboolでnullを持たず、部分集合判定はtestの着順を使わない。
+- `temperature`は、どのvariantでも単一の温度$T$である。`stage1_temperature`〜`stage3_temperature`は、`p_win`・`p_top2`・`p_top3`を
+  作った段ごとの温度で、`single`では3つとも$T$と同じである。
+- `score`は、どのvariantでも共通のスコア$s$（2着の段のスコア）である。`first_stage_offset`・`third_stage_offset`は段の追加スコア
+  $d_1$・$d_3$で、`shared`では両方0.0、`first_stage_offset`では$d_3$が0.0である。`p_win`・`p_top2`・`p_top3`は、
+  段のスコア$(s+d_1, s, s+d_3)$と段ごとの温度の列で再現できる。
+- reportの`variants[]`は`temperature_mode`と`score_mode`を持つ。foldの`variants.<name>.stage_temperatures`は、`single`ではnull、`per_stage`では
+  段ごとの`stage`・`temperature`・`raw_valid_nll`・`calibrated_valid_nll`・`at_bound`の3要素である（NLLはその段のレース平均）。
 
 ## 実データでの結果
 

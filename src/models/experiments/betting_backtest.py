@@ -15,11 +15,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import pairwise
+from typing import Literal
 
+import numpy as np
 import pyarrow as pa
 
+from models.betting.joint_kelly import RaceOutcomeDistribution, outcome_probability
 from models.betting.methods import BASELINE_METHOD, METHODS, Method, select_method
-from models.betting.policy import Bet, BetCandidate, BettingPolicy, place_probability
+from models.betting.policy import Bet, BetCandidate, BettingPolicy, Sizing, place_probability
 from models.betting.policy import decide_races as decide_policy_races
 from models.betting.settlement import SettledBet, settle_bets
 from models.evaluation.betting_metrics import (
@@ -51,6 +54,7 @@ from models.probability.market_blend import (
     fit_market_blend,
     market_log_probabilities,
 )
+from models.probability.plackett_luce import top3_order_probabilities
 from models.serialization.betting_inputs import (
     BLEND_EXCLUSIONS,
     BlendTraining,
@@ -93,6 +97,7 @@ class BettingBacktestSettings:
     blend_tolerance: float
     blend_max_iterations: int
     place_width_bands: tuple[float, ...]
+    sizing: Sizing = "independent"
 
     def __post_init__(self) -> None:
         years = self.test_years
@@ -120,6 +125,8 @@ class BettingBacktestSettings:
         ):
             raise ValueError(f"blend_tolerance must be positive and at most {MAX_TOLERANCE:g}")
         validate_width_bands(self.place_width_bands)
+        if self.sizing not in ("independent", "joint"):
+            raise ValueError("sizing must be 'independent' or 'joint'")
 
 
 @dataclass(frozen=True)
@@ -421,6 +428,7 @@ def _method_year(
     """Build one method's candidates of one year, score them flat and apply the policy."""
     count = _YearCounts()
     candidates: list[BetCandidate] = []
+    outcome_distributions: dict[str, RaceOutcomeDistribution] = {}
     hr_rows: dict[str, Sequence[Mapping[str, object]]] = {}
     for race in races:
         count.graded_races += 1
@@ -430,8 +438,8 @@ def _method_year(
             continue
         count.predicted += 1
         try:
-            race_candidates, place_offered, width_invalid = _race_candidates(
-                race, prediction, method, estimators, settings
+            race_candidates, place_offered, width_invalid, probabilities = (
+                _race_candidates_with_probabilities(race, prediction, method, estimators, settings)
             )
         except ObservationHold as hold:
             count.holds[hold.reason] += 1
@@ -442,11 +450,20 @@ def _method_year(
         if not race_candidates:
             count.no_eligible_bet += 1
             continue
+        if settings.sizing == "joint":
+            distribution = _race_outcome_distribution(race.race_id, probabilities)
+            _check_candidate_probabilities(race_candidates, distribution)
+            outcome_distributions[race.race_id] = distribution
         candidates.extend(race_candidates)
         hr_rows[race.race_id] = race.hr_rows
     flat = _flat(candidates, hr_rows, settings.policy)
     settled: list[SettledBet] = []
-    for decision in decide_policy_races(candidates, policy=settings.policy):
+    for decision in decide_policy_races(
+        candidates,
+        policy=settings.policy,
+        sizing=settings.sizing,
+        outcome_distributions=outcome_distributions if settings.sizing == "joint" else None,
+    ):
         if decision.outcome == "no_eligible_bet":
             count.no_eligible_bet += 1
             continue
@@ -475,6 +492,20 @@ def _race_candidates(
             ``entrant_mismatch``, ``market_odds_mismatch``, and for the blend methods
             ``blend_market_incomplete`` and ``blend_zero_probability``.
     """
+    candidates, place_offered, width_invalid, _ = _race_candidates_with_probabilities(
+        race, prediction, method, estimators, settings
+    )
+    return candidates, place_offered, width_invalid
+
+
+def _race_candidates_with_probabilities(
+    race: GradedRaceInput,
+    prediction: RacePrediction,
+    method: Method,
+    estimators: YearEstimators,
+    settings: BettingBacktestSettings,
+) -> tuple[list[BetCandidate], bool, int, dict[str, tuple[float, float, float]]]:
+    """Return one race's candidates and final probabilities under ``method``."""
     race_id = race.race_id
     freeze: datetime = race_freeze(race_id, race.ra_rows)
     quotes = freeze_quotes(
@@ -496,7 +527,57 @@ def _race_candidates(
             raise ObservationHold("market_odds_mismatch", f"{race_id}: horse {number}")
     by_number = {number: horses[horse_id] for number, horse_id in entrants.items()}
     probabilities = method_probabilities(race_id, method, by_number, estimators)
-    return race_bet_candidates(race_id, freeze, quotes, probabilities, method, estimators)
+    candidates, place_offered, width_invalid = race_bet_candidates(
+        race_id, freeze, quotes, probabilities, method, estimators
+    )
+    return candidates, place_offered, width_invalid, probabilities
+
+
+def _race_outcome_distribution(
+    race_id: str, probabilities: Mapping[str, tuple[float, float, float]]
+) -> RaceOutcomeDistribution:
+    """Return the PL top-three distribution implied by final win probabilities."""
+    horse_numbers = tuple(sorted(probabilities))
+    positive_indices: list[int] = []
+    log_strengths: list[float] = []
+    for index, horse_number in enumerate(horse_numbers):
+        win_probability = probabilities[horse_number][0]
+        if not math.isfinite(win_probability) or win_probability < 0.0:
+            raise ValueError(f"{race_id}: win probabilities must be finite and non-negative")
+        if win_probability > 0.0:
+            positive_indices.append(index)
+            log_strengths.append(math.log(win_probability))
+    if len(positive_indices) < 3:
+        raise ValueError(
+            f"{race_id}: joint sizing requires at least three positive win probabilities"
+        )
+    order = top3_order_probabilities(log_strengths)
+    trifecta = np.zeros((len(horse_numbers),) * 3, dtype=np.float64)
+    for first, full_first in enumerate(positive_indices):
+        for second, full_second in enumerate(positive_indices):
+            for third, full_third in enumerate(positive_indices):
+                trifecta[full_first][full_second][full_third] = float(
+                    order.trifecta[first, second, third]
+                )
+    place_top_n: Literal[2, 3] = 2 if len(probabilities) <= 7 else 3
+    return RaceOutcomeDistribution(
+        horse_numbers=horse_numbers,
+        trifecta=trifecta,
+        place_top_n=place_top_n,
+    )
+
+
+def _check_candidate_probabilities(
+    candidates: Sequence[BetCandidate], distribution: RaceOutcomeDistribution
+) -> None:
+    """Raise ValueError when candidates disagree with their outcome distribution."""
+    for candidate in candidates:
+        top_n = 1 if candidate.bet_type == "win" else distribution.place_top_n
+        implied_probability = outcome_probability(distribution, candidate.horse_number, top_n=top_n)
+        if abs(candidate.probability - implied_probability) > 1e-6:
+            raise ValueError(
+                f"{candidate.race_id}: candidate probability does not match the outcome distribution"
+            )
 
 
 def race_bet_candidates(

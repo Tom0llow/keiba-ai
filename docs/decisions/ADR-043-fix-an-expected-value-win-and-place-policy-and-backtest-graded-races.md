@@ -277,3 +277,4 @@ CLIと`models/betting/`などの新しいモジュールを削除すれば戻せ
 | 2026-11-17 | Accepted | 実データで評価し、全test年の回収率0.810（95%区間0.670〜0.963）を記録した |
 | 2026-11-17 | Accepted（Amendment 1） | ADR-044が決定1・3・4・8・9を選択した経路について改めた（人間の承認、#92） |
 | 2026-11-26 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-and-decide-at-the-yearly-rebuild.md)が閉じた数値列に8列を加えたため、決定1の`all_columns`（36列）を同じ列・同じ順の`without_added_columns`と読み替えた。方策・補正の値と計測の入力は変わらない（#83） |
+| 2026-12-01 | Accepted | [ADR-053](ADR-053-add-joint-kelly-sizing-to-betting-backtests.md)が、独立の方策を維持したまま、バックテストの金額配分に同時ケリーを任意の計測として加えた（#123） |
