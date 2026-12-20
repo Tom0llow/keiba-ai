@@ -18,6 +18,7 @@ from models.evaluation.probability_metrics import (
 from models.probability.plackett_luce import (
     MarginalProbabilities,
     RaceLayout,
+    StageScores,
     StageTemperatures,
     top3_combination_log_probabilities,
     top3_marginal_probabilities,
@@ -73,6 +74,36 @@ def test_race_probability_metrics_separate_every_bet_type_in_a_four_horse_race()
 def test_race_probability_metrics_accept_stage_temperatures() -> None:
     layout = RaceLayout((3, 4))
     scores = np.array([1.2, -0.4, 0.8, 2.0, -1.0, 0.1, 0.3], dtype=np.float64)
+    positions = np.array([2, 3, 1, 4, 1, 3, 2], dtype=np.int64)
+    temperatures = StageTemperatures(0.7, 1.4, 2.5)
+
+    result = race_probability_metrics(scores, positions, layout, temperature=temperatures)
+    pl_result = top3_plackett_luce(scores, positions, layout, temperature=temperatures)
+    marginals = top3_marginal_probabilities(scores, layout, temperature=temperatures)
+    combinations = top3_combination_log_probabilities(
+        scores, positions, layout, temperature=temperatures
+    )
+    winner_indicator = (positions == 1).astype(np.float64)
+
+    assert result.winner_log_loss == pytest.approx(-combinations.win, rel=1e-12)
+    assert result.multiclass_brier == pytest.approx(
+        np.add.reduceat(np.square(marginals.win - winner_indicator), layout.offsets[:-1]),
+        rel=1e-12,
+    )
+    assert result.exacta_log_loss == pytest.approx(-combinations.exacta, rel=1e-12)
+    assert result.quinella_log_loss == pytest.approx(-combinations.quinella, rel=1e-12)
+    assert result.trifecta_log_loss == pytest.approx(-combinations.trifecta, rel=1e-12)
+    assert result.trio_log_loss == pytest.approx(-combinations.trio, rel=1e-12)
+    assert result.stage_nll == pytest.approx(pl_result.stage_nll, rel=1e-12)
+
+
+def test_race_probability_metrics_accept_stage_scores() -> None:
+    layout = RaceLayout((3, 4))
+    scores = StageScores(
+        np.array([1.2, -0.4, 0.8, 2.0, -1.0, 0.1, 0.3], dtype=np.float64),
+        np.array([0.2, 0.4, -0.8, 1.0, -0.1, 0.6, -0.3], dtype=np.float64),
+        np.array([-1.2, 0.7, 0.1, -0.5, 1.3, -0.2, 0.9], dtype=np.float64),
+    )
     positions = np.array([2, 3, 1, 4, 1, 3, 2], dtype=np.int64)
     temperatures = StageTemperatures(0.7, 1.4, 2.5)
 

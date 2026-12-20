@@ -80,6 +80,10 @@ def model_backtest_betting(
         # The datamart and the snapshot are known only from the pinned PL report.
         report_bytes = _pinned_bytes(pl_path / "report.json", cast(str, config["pl_report_sha256"]))
         pl_report = _pl_report(report_bytes, cast(str, config["pl_variant"]), settings.test_years)
+        if settings.sizing == "joint" and (
+            pl_report["score_mode"] != "shared" or pl_report["temperature_mode"] != "single"
+        ):
+            raise ValueError("joint sizing requires score_mode shared and temperature_mode single")
         source = cast(dict[str, str], pl_report["source"])
         datamart_path = Path(cast(str, pl_report["datamart_path"]))
         _reject_output_inside(output_path, (datamart_path,))
@@ -451,10 +455,26 @@ def _pl_report(data: bytes, variant: str, test_years: Sequence[int]) -> dict[str
     if report.get("test_years") != list(test_years):
         raise ValueError("PL evaluation test_years differ from the configured test_years")
     variants = report.get("config", {}).get("variants")
-    if not isinstance(variants, list) or variant not in [
-        item.get("name") for item in variants if isinstance(item, dict)
-    ]:
+    selected = (
+        next(
+            (item for item in variants if isinstance(item, dict) and item.get("name") == variant),
+            None,
+        )
+        if isinstance(variants, list)
+        else None
+    )
+    if selected is None:
         raise ValueError(f"PL evaluation has no variant {variant!r}")
+    score_mode = selected.get("score_mode", "shared")
+    temperature_mode = selected.get("temperature_mode", "single")
+    if not isinstance(score_mode, str) or score_mode not in {
+        "shared",
+        "first_stage_offset",
+        "first_third_stage_offsets",
+    }:
+        raise ValueError("PL evaluation has an invalid selected variant score_mode")
+    if not isinstance(temperature_mode, str) or temperature_mode not in {"single", "per_stage"}:
+        raise ValueError("PL evaluation has an invalid selected variant temperature_mode")
     try:
         source = report["race_subsets"]["jra_flat_graded_stakes_v1"]["source"]
         datamart_path = report["config"]["datamart_path"]
@@ -473,6 +493,8 @@ def _pl_report(data: bytes, variant: str, test_years: Sequence[int]) -> dict[str
         "source": source,
         "datamart_path": datamart_path,
         "datamart_manifest_sha256": manifest_sha256,
+        "score_mode": score_mode,
+        "temperature_mode": temperature_mode,
     }
 
 

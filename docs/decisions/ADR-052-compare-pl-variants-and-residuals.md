@@ -119,6 +119,14 @@ testレースの対応ありbootstrapで比較したり、馬場・距離・枠�
   これらを満たさない値は拒否する。保存された確率との照合（許容誤差1e-9）は変えない。
 - `pl_variant_comparison`の出力形式は変えない。
 
+### Amendment 2: 段の追加スコアを含む予測表とreportの照合（2026-12-09）
+
+- 2026-12-09に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #84、#49、#127。
+- 評価のreportの`variants[]`からvariantごとの`score_mode`を読む。キーが無い古いreportのvariantだけを`shared`とみなし、他の値は拒否する。
+- 予測表の`first_stage_offset`・`third_stage_offset`は2列とも有るか無いかとし、一部だけなら拒否する。有る場合はfloat64・非null・有限でなければ拒否する。reportの`score_mode`と予測表を照合し、`shared`では2列が無いか値がすべて0.0、`first_stage_offset`では2列が必須で`third_stage_offset`がすべて0.0、`first_third_stage_offsets`では2列が必須であることを求める。
+- `shared`のvariantは従来の1次元の経路で、それ以外のvariantは`StageScores.from_stage_offsets(score, first_stage_offset, third_stage_offset)`と温度で確率と9指標を計算し直す。保存された`p_*`との許容誤差1e-9の照合と`pl_variant_comparison`の出力形式は変えない。
+- CLIの読込列には2列を任意の列として加え、2列が無い予測表も読める。
+
 ---
 
 ## Rationale
@@ -294,3 +302,4 @@ scoreとtemperatureから同じ確率を再計算し、保存値との一致を�
 | --- | --- | --- |
 | 2026-11-28 | Accepted | 公開済みPL評価からvariant比較と`pl_residual_segments_v1`の区分別残差を求める方針を決定 |
 | 2026-12-06 | Accepted | Amendment 1: 予測表の段ごとの温度の3列があれば、その温度で計算し直す（#49、[ADR-055](ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)） |
+| 2026-12-09 | Accepted | Amendment 2: 予測表の段の追加スコア2列を任意に読み、reportの`score_mode`と照合して確率と9指標を計算し直す（#84、#49、#127） |

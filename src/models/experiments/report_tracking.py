@@ -256,16 +256,19 @@ def _pl_children(report: Mapping[str, object]) -> tuple[RunRecord, ...]:
                         _get(complete, "comparison", kind, metric, "mean_difference"),
                         year,
                     )
+        params = {
+            "variant": name,
+            "excluded_columns": _json_text(list(excluded)),
+            "feature_count": str(len(features)),
+            "feature_names_sha256": hashlib.sha256(features_json).hexdigest(),
+        }
+        if "score_mode" in variant:
+            params["score_mode"] = _string(variant["score_mode"], f"{name} score_mode")
         children.append(
             RunRecord(
                 name=name,
                 tags=tags,
-                params={
-                    "variant": name,
-                    "excluded_columns": _json_text(list(excluded)),
-                    "feature_count": str(len(features)),
-                    "feature_names_sha256": hashlib.sha256(features_json).hexdigest(),
-                },
+                params=params,
                 metrics=tuple(metrics),
                 artifacts={"feature_names.json": features_json},
             )

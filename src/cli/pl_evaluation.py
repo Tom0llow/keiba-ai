@@ -255,6 +255,10 @@ def _settings(config: Mapping[str, object], names: list[str]) -> PLEvaluationSet
             cast(str, item["name"]),
             tuple(cast(list[str], item["excluded_columns"])),
             cast(Literal["single", "per_stage"], item.get("temperature_mode", "single")),
+            cast(
+                Literal["shared", "first_stage_offset", "first_third_stage_offsets"],
+                item.get("score_mode", "shared"),
+            ),
         )
         for item in cast(list[dict[str, object]], config["variants"])
     )

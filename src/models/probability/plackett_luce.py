@@ -16,6 +16,67 @@ type IntArray = npt.NDArray[np.int64]
 
 
 @dataclass(frozen=True)
+class StageScores:
+    """Hold finite first-, second-, and third-stage PL scores (ADR-056).
+
+    Stage ``k`` of the top-three PL model takes the softmax of the remaining
+    horses' stage-``k`` scores. Each field is a one-dimensional float64 array in
+    the original row order, and all three have the same length.
+
+    Raises:
+        ValueError: If a field is not a one-dimensional real numeric array
+            (bool and complex dtypes are rejected), is not finite, or the
+            lengths differ.
+    """
+
+    first: FloatArray
+    second: FloatArray
+    third: FloatArray
+
+    def __post_init__(self) -> None:
+        """Validate and normalize the score arrays."""
+        first = _stage_score_values(self.first, "first")
+        second = _stage_score_values(self.second, "second")
+        third = _stage_score_values(self.third, "third")
+        if len(first) != len(second) or len(first) != len(third):
+            raise ValueError("stage score arrays must have the same length")
+        object.__setattr__(self, "first", first)
+        object.__setattr__(self, "second", second)
+        object.__setattr__(self, "third", third)
+
+    @classmethod
+    def from_stage_offsets(
+        cls,
+        shared: npt.ArrayLike,
+        first_offset: npt.ArrayLike,
+        third_offset: npt.ArrayLike,
+    ) -> StageScores:
+        """Build stage scores from a shared score and first- and third-stage offsets.
+
+        The stage scores are ``(shared + first_offset, shared, shared + third_offset)``.
+        When ``third_offset`` is all zero, the third stage reuses ``shared`` and
+        is bit-identical to it.
+
+        Raises:
+            ValueError: If an input is not a finite one-dimensional real numeric
+                array or the lengths differ.
+        """
+        shared_values = _stage_score_values(shared, "shared")
+        first_offset_values = _stage_score_values(first_offset, "first_offset")
+        third_offset_values = _stage_score_values(third_offset, "third_offset")
+        if len(shared_values) != len(first_offset_values) or len(shared_values) != len(
+            third_offset_values
+        ):
+            raise ValueError("stage offsets must have the same length as shared")
+        third = (
+            shared_values
+            if np.all(third_offset_values == 0.0)
+            else shared_values + third_offset_values
+        )
+        return cls(shared_values + first_offset_values, shared_values, third)
+
+
+@dataclass(frozen=True)
 class StageTemperatures:
     """Hold positive finite temperatures for the first three PL stages."""
 
@@ -220,7 +281,7 @@ def top3_order_probabilities(
 
 
 def top3_plackett_luce(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     finish_positions: npt.ArrayLike,
     layout: RaceLayout,
     *,
@@ -229,8 +290,49 @@ def top3_plackett_luce(
     """Return top-three PL NLL values and score derivatives.
 
     The returned gradient and Hessian diagonal differentiate the total NLL
-    with respect to the supplied, unscaled scores.
+    with respect to the supplied, unscaled scores. They are one-dimensional
+    for one-dimensional scores and have shape ``(n, 3)`` for ``StageScores``,
+    where column ``k`` differentiates with respect to the stage-``k`` scores.
+
+    With ``StageScores``, stage ``k`` divides its own scores by its temperature:
+    a float ``temperature`` applies to every stage, and ``StageTemperatures``
+    gives one value per stage. The score rows must match the layout rows.
     """
+    if isinstance(scores, StageScores):
+        stage_temperature = _as_stage_temperatures(temperature)
+        positions = padded_finish_positions(finish_positions, layout)
+        ordered_slots = np.argsort(positions, axis=1)[:, :3]
+        stage_padded_scores = _padded_stage_scores(scores, layout, stage_temperature)
+        probabilities, stage_nll = _stage_probabilities(
+            stage_padded_scores, ordered_slots, layout.mask
+        )
+        stage_temperatures = np.asarray(stage_temperature.values(), dtype=np.float64)
+        padded_gradient = probabilities / stage_temperatures[:, np.newaxis, np.newaxis]
+        race_indices = np.arange(layout.race_count)
+        for stage_index in range(3):
+            padded_gradient[stage_index, race_indices, ordered_slots[:, stage_index]] -= (
+                1.0 / stage_temperatures[stage_index]
+            )
+        padded_hessian = (
+            probabilities
+            * (1.0 - probabilities)
+            / (stage_temperatures[:, np.newaxis, np.newaxis] ** 2)
+        )
+        gradient = np.empty((layout.row_count, 3), dtype=np.float64)
+        hessian_diagonal = np.empty((layout.row_count, 3), dtype=np.float64)
+        for stage_index in range(3):
+            gradient[:, stage_index] = _rows_from_padded(padded_gradient[stage_index], layout)
+            hessian_diagonal[:, stage_index] = _rows_from_padded(
+                padded_hessian[stage_index], layout
+            )
+        return Top3PlackettLuce(
+            total_nll=float(stage_nll.sum()),
+            race_nll=stage_nll.sum(axis=1),
+            stage_nll=stage_nll,
+            gradient=gradient,
+            hessian_diagonal=hessian_diagonal,
+        )
+
     if isinstance(temperature, StageTemperatures):
         positions = padded_finish_positions(finish_positions, layout)
         ordered_slots = np.argsort(positions, axis=1)[:, :3]
@@ -282,8 +384,54 @@ def top3_plackett_luce(
     )
 
 
+def stage_offset_derivatives(
+    shared: npt.ArrayLike,
+    first_offset: npt.ArrayLike,
+    third_offset: npt.ArrayLike,
+    finish_positions: npt.ArrayLike,
+    layout: RaceLayout,
+) -> tuple[FloatArray, FloatArray]:
+    """Return total-NLL derivatives for shared and first- and third-stage offsets.
+
+    The stage scores are ``(shared + first_offset, shared, shared + third_offset)``
+    at temperature 1. Each stage's NLL depends only on its own stage scores, so
+    the shared-score derivatives are the sums over the three stages.
+
+    Returns:
+        The gradient and the exact Hessian diagonal of the total top-three NLL,
+        each with shape ``(n, 3)`` in the original row order. Columns 0, 1 and 2
+        are the derivatives with respect to ``shared``, ``first_offset`` and
+        ``third_offset``.
+
+    Raises:
+        ValueError: If the inputs are not finite one-dimensional arrays of the
+            layout's row count or the finishing positions are invalid.
+    """
+    result = top3_plackett_luce(
+        StageScores.from_stage_offsets(shared, first_offset, third_offset),
+        finish_positions,
+        layout,
+    )
+    return (
+        np.column_stack(
+            (
+                result.gradient.sum(axis=1),
+                result.gradient[:, 0],
+                result.gradient[:, 2],
+            )
+        ),
+        np.column_stack(
+            (
+                result.hessian_diagonal.sum(axis=1),
+                result.hessian_diagonal[:, 0],
+                result.hessian_diagonal[:, 2],
+            )
+        ),
+    )
+
+
 def top3_marginal_probabilities(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     layout: RaceLayout,
     *,
     temperature: float | StageTemperatures = 1.0,
@@ -293,7 +441,40 @@ def top3_marginal_probabilities(
 
     Races are calculated in chunks so the temporary conditional-probability
     matrix is bounded by ``chunk_races * max_group_size ** 2``.
+
+    With ``StageScores``, the winner uses the stage-1 softmax, second place the
+    stage-2 softmax without the winner, and third place the stage-3 softmax
+    without the first two; each stage divides its own scores by its temperature
+    (a float ``temperature`` applies to every stage).
     """
+    if isinstance(scores, StageScores):
+        if isinstance(chunk_races, bool) or not isinstance(chunk_races, int) or chunk_races < 1:
+            raise ValueError("chunk_races must be a positive integer")
+        stage_padded_scores = _padded_stage_scores(
+            scores, layout, _as_stage_temperatures(temperature)
+        )
+        padded_win = np.zeros_like(stage_padded_scores[0])
+        padded_top2 = np.zeros_like(stage_padded_scores[0])
+        padded_top3 = np.zeros_like(stage_padded_scores[0])
+        for start in range(0, layout.race_count, chunk_races):
+            stop = min(start + chunk_races, layout.race_count)
+            win, top2, top3 = _chunk_marginal_probabilities(
+                (
+                    stage_padded_scores[0][start:stop],
+                    stage_padded_scores[1][start:stop],
+                    stage_padded_scores[2][start:stop],
+                ),
+                layout.mask[start:stop],
+            )
+            padded_win[start:stop] = win
+            padded_top2[start:stop] = top2
+            padded_top3[start:stop] = top3
+        return MarginalProbabilities(
+            win=_rows_from_padded(padded_win, layout),
+            top2=_rows_from_padded(padded_top2, layout),
+            top3=_rows_from_padded(padded_top3, layout),
+        )
+
     if isinstance(temperature, StageTemperatures):
         if isinstance(chunk_races, bool) or not isinstance(chunk_races, int) or chunk_races < 1:
             raise ValueError("chunk_races must be a positive integer")
@@ -344,19 +525,27 @@ def top3_marginal_probabilities(
 
 
 def top3_combination_log_probabilities(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     finish_positions: npt.ArrayLike,
     layout: RaceLayout,
     *,
     temperature: float | StageTemperatures = 1.0,
 ) -> CombinationLogProbabilities:
-    """Return log probabilities of the actual win and top-three combinations."""
-    if isinstance(temperature, StageTemperatures):
+    """Return log probabilities of the actual win and top-three combinations.
+
+    With ``StageScores``, each position of an order uses its own stage scores
+    divided by that stage's temperature (a float ``temperature`` applies to
+    every stage).
+    """
+    padded_scores: FloatArray | tuple[FloatArray, FloatArray, FloatArray]
+    if isinstance(scores, StageScores):
         positions = padded_finish_positions(finish_positions, layout)
         ordered_slots = np.argsort(positions, axis=1)[:, :3]
-        padded_scores: FloatArray | tuple[FloatArray, FloatArray, FloatArray] = (
-            _padded_stage_scores(scores, layout, temperature)
-        )
+        padded_scores = _padded_stage_scores(scores, layout, _as_stage_temperatures(temperature))
+    elif isinstance(temperature, StageTemperatures):
+        positions = padded_finish_positions(finish_positions, layout)
+        ordered_slots = np.argsort(positions, axis=1)[:, :3]
+        padded_scores = _padded_stage_scores(scores, layout, temperature)
     else:
         scaled_scores, _ = _scaled_scores(scores, layout, temperature)
         positions = padded_finish_positions(finish_positions, layout)
@@ -427,15 +616,42 @@ def _stage_scaled_scores(
 
 
 def _padded_stage_scores(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     layout: RaceLayout,
     temperatures: StageTemperatures,
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
+    if isinstance(scores, StageScores):
+        return _padded_stage_score_values(scores, layout, temperatures)
     first, second, third = _stage_scaled_scores(scores, layout, temperatures)
     return (
         _pad_scores(first, layout),
         _pad_scores(second, layout),
         _pad_scores(third, layout),
+    )
+
+
+def _padded_stage_score_values(
+    scores: StageScores,
+    layout: RaceLayout,
+    temperatures: StageTemperatures,
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    if (
+        len(scores.first) != layout.row_count
+        or len(scores.second) != layout.row_count
+        or len(scores.third) != layout.row_count
+    ):
+        raise ValueError("stage scores must be one-dimensional arrays matching the layout rows")
+    scaled_scores = (
+        scores.first / temperatures.first,
+        scores.second / temperatures.second,
+        scores.third / temperatures.third,
+    )
+    if not all(np.all(np.isfinite(values)) for values in scaled_scores):
+        raise ValueError("scores divided by temperature must be finite")
+    return (
+        _pad_scores(scaled_scores[0], layout),
+        _pad_scores(scaled_scores[1], layout),
+        _pad_scores(scaled_scores[2], layout),
     )
 
 
@@ -473,6 +689,31 @@ def _stage_temperature_value(temperature: object) -> float:
     if not np.isfinite(value) or value <= 0.0:
         raise ValueError("stage temperatures must be positive finite numbers")
     return value
+
+
+def _as_stage_temperatures(temperature: float | StageTemperatures) -> StageTemperatures:
+    if isinstance(temperature, StageTemperatures):
+        return temperature
+    value = _temperature_value(temperature)
+    return StageTemperatures(value, value, value)
+
+
+def _stage_score_values(values: npt.ArrayLike, name: str) -> FloatArray:
+    try:
+        raw_values = np.asarray(values)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a one-dimensional numeric array") from exc
+    if (
+        raw_values.ndim != 1
+        or np.issubdtype(raw_values.dtype, np.bool_)
+        or not np.issubdtype(raw_values.dtype, np.number)
+        or np.issubdtype(raw_values.dtype, np.complexfloating)
+    ):
+        raise ValueError(f"{name} must be a one-dimensional numeric array")
+    result = raw_values.astype(np.float64, copy=False)
+    if not np.all(np.isfinite(result)):
+        raise ValueError(f"{name} must be finite")
+    return result
 
 
 def padded_finish_positions(finish_positions: npt.ArrayLike, layout: RaceLayout) -> IntArray:
@@ -674,9 +915,11 @@ __all__ = [
     "MarginalProbabilities",
     "OrderProbabilities",
     "RaceLayout",
+    "StageScores",
     "StageTemperatures",
     "Top3PlackettLuce",
     "padded_finish_positions",
+    "stage_offset_derivatives",
     "top3_combination_log_probabilities",
     "top3_marginal_probabilities",
     "top3_order_probabilities",

@@ -8,14 +8,19 @@ from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 
 import numpy as np
 import numpy.typing as npt
 
 from models.dataset.dataset import RankingDataset
 from models.dataset.race_arrays import RaceArrays
-from models.probability.plackett_luce import RaceLayout, top3_plackett_luce
+from models.probability.plackett_luce import (
+    RaceLayout,
+    StageScores,
+    stage_offset_derivatives,
+    top3_plackett_luce,
+)
 from models.ranking.rules import LABEL_GAIN, OBJECTIVE
 
 PL_VALID_METRIC = "pl_top3_nll"
@@ -29,6 +34,8 @@ _PL_RESERVED_PARAMETERS = frozenset(
         "metric",
         "metrics",
         "metric_types",
+        "num_class",
+        "num_classes",
         "num_iterations",
         "num_iteration",
         "n_iter",
@@ -189,6 +196,20 @@ class LoadedPLBooster(Protocol):
 _MISSING_TYPES = frozenset({"None", "Zero", "NaN"})
 
 
+def _multi_output_predictions(
+    predictions: object,
+    row_count: int,
+    output_count: int,
+) -> npt.NDArray[np.float64]:
+    """Return multi-output predictions as rows of shared score and stage offsets."""
+    values = np.asarray(predictions, dtype=np.float64)
+    if values.shape == (row_count, output_count):
+        return values
+    if values.shape == (row_count * output_count,):
+        return values.reshape((row_count, output_count), order="F")
+    raise ValueError("LightGBM returned invalid multi-output PL scores")
+
+
 def split_missing_types(dump: object, feature_count: int) -> tuple[frozenset[str], ...]:
     """Return, per feature, the missing types of every split on it in a booster dump.
 
@@ -256,9 +277,17 @@ class PLBoosterFit:
     best_iteration: int
     best_valid_nll: float
     feature_names: tuple[str, ...]
+    score_mode: Literal["shared", "first_stage_offset", "first_third_stage_offsets"]
 
     def predict_scores(self, arrays: RaceArrays) -> npt.NDArray[np.float64]:
-        """Return finite raw scores at the best iteration in the array row order."""
+        """Return finite raw scores at the best iteration in the array row order.
+
+        Raises:
+            ValueError: If the booster was not trained with ``score_mode`` ``shared``,
+                the feature names differ, or LightGBM returns invalid scores.
+        """
+        if self.score_mode != "shared":
+            raise ValueError("predict_scores is only available for score_mode='shared'")
         if arrays.feature_names != self.feature_names:
             raise ValueError("feature names differ from the trained PL booster")
         values = np.asarray(
@@ -269,6 +298,36 @@ class PLBoosterFit:
             raise ValueError("LightGBM returned invalid PL scores")
         return values
 
+    def predict_stage_offsets(
+        self, arrays: RaceArrays
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """Return the shared score and the stage offsets at the best iteration.
+
+        The returned one-dimensional arrays ``(s, d1, d3)`` are in the array row
+        order. They are the booster outputs, not the stage scores: the stage
+        scores are ``StageScores.from_stage_offsets(s, d1, d3)``, that is
+        ``(s + d1, s, s + d3)``. ``d3`` is all 0.0 for ``first_stage_offset``.
+
+        Raises:
+            ValueError: If the booster was trained with ``score_mode`` ``shared``,
+                the feature names differ, or LightGBM returns invalid outputs.
+        """
+        if self.score_mode == "shared":
+            raise ValueError("predict_stage_offsets is unavailable for score_mode='shared'")
+        if arrays.feature_names != self.feature_names:
+            raise ValueError("feature names differ from the trained PL booster")
+        output_count = 2 if self.score_mode == "first_stage_offset" else 3
+        values = np.asarray(
+            self.booster.predict(arrays.features, num_iteration=self.best_iteration),
+            dtype=np.float64,
+        )
+        if values.shape != (arrays.features.shape[0], output_count) or not np.all(
+            np.isfinite(values)
+        ):
+            raise ValueError("LightGBM returned invalid multi-output PL scores")
+        third_offset = np.zeros_like(values[:, 0]) if output_count == 2 else values[:, 2]
+        return values[:, 0], values[:, 1], third_offset
+
 
 def fit_native_pl_booster(
     train: RaceArrays,
@@ -277,6 +336,7 @@ def fit_native_pl_booster(
     parameters: Mapping[str, object],
     num_boost_round: int,
     early_stopping_rounds: int,
+    score_mode: Literal["shared", "first_stage_offset", "first_third_stage_offsets"] = "shared",
 ) -> PLBoosterFit:
     """Train a top-three Plackett--Luce booster with validation early stopping.
 
@@ -285,12 +345,29 @@ def fit_native_pl_booster(
     of ``valid``. LightGBM's label is only required to build the datasets and
     is never read by the objective or the metric.
 
+    ``score_mode`` selects the booster outputs (ADR-056). ``shared`` trains one
+    score per horse. ``first_stage_offset`` trains two outputs ``(s, d1)`` and
+    ``first_third_stage_offsets`` three outputs ``(s, d1, d3)`` through
+    LightGBM's ``num_class``; the stage scores are ``(s + d1, s, s + d3)`` with
+    ``d3 = 0`` for two outputs, and early stopping uses their NLL at
+    temperature 1. Use ``PLBoosterFit.predict_scores`` for ``shared`` and
+    ``PLBoosterFit.predict_stage_offsets`` for the other modes.
+
     Raises:
         LightGBMUnavailableError: If LightGBM is unavailable.
-        ValueError: If reserved parameters, a non-gbdt booster, or invalid
-            round settings are supplied, or the inputs disagree.
+        ValueError: If reserved parameters (including ``num_class``), a
+            non-gbdt booster, invalid round settings, or an unknown
+            ``score_mode`` are supplied, or the inputs disagree.
     """
     validate_pl_parameters(parameters)
+    if not isinstance(score_mode, str) or score_mode not in {
+        "shared",
+        "first_stage_offset",
+        "first_third_stage_offsets",
+    }:
+        raise ValueError(
+            "score_mode must be shared, first_stage_offset, or first_third_stage_offsets"
+        )
     for name, value in (
         ("num_boost_round", num_boost_round),
         ("early_stopping_rounds", early_stopping_rounds),
@@ -327,34 +404,87 @@ def fit_native_pl_booster(
         free_raw_data=False,
     )
 
-    def objective(
-        predictions: npt.NDArray[np.float64], dataset: object
-    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-        if dataset is not train_set:
-            raise ValueError("PL objective received an unexpected dataset")
-        result = top3_plackett_luce(predictions, train_positions, train_layout)
-        return result.gradient, result.hessian_diagonal
+    if score_mode == "shared":
 
-    def valid_metric(
-        predictions: npt.NDArray[np.float64], dataset: object
-    ) -> tuple[str, float, bool]:
-        if dataset is not valid_set:
-            raise ValueError("PL validation metric received an unexpected dataset")
-        result = top3_plackett_luce(predictions, valid_positions, valid_layout)
-        return PL_VALID_METRIC, float(result.race_nll.mean()), False
+        def objective(
+            predictions: npt.NDArray[np.float64], dataset: object
+        ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+            if dataset is not train_set:
+                raise ValueError("PL objective received an unexpected dataset")
+            result = top3_plackett_luce(predictions, train_positions, train_layout)
+            return result.gradient, result.hessian_diagonal
 
-    booster = cast(
-        PLBooster,
-        train_function(
-            {**parameters, "objective": objective, "metric": "None", "verbosity": -1},
-            train_set,
-            num_boost_round=num_boost_round,
-            valid_sets=[valid_set],
-            valid_names=["valid"],
-            feval=valid_metric,
-            callbacks=[early_stopping(early_stopping_rounds, verbose=False)],
-        ),
-    )
+        def valid_metric(
+            predictions: npt.NDArray[np.float64], dataset: object
+        ) -> tuple[str, float, bool]:
+            if dataset is not valid_set:
+                raise ValueError("PL validation metric received an unexpected dataset")
+            result = top3_plackett_luce(predictions, valid_positions, valid_layout)
+            return PL_VALID_METRIC, float(result.race_nll.mean()), False
+
+        booster = cast(
+            PLBooster,
+            train_function(
+                {**parameters, "objective": objective, "metric": "None", "verbosity": -1},
+                train_set,
+                num_boost_round=num_boost_round,
+                valid_sets=[valid_set],
+                valid_names=["valid"],
+                feval=valid_metric,
+                callbacks=[early_stopping(early_stopping_rounds, verbose=False)],
+            ),
+        )
+    else:
+        output_count = 2 if score_mode == "first_stage_offset" else 3
+
+        def objective(
+            predictions: npt.NDArray[np.float64], dataset: object
+        ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+            if dataset is not train_set:
+                raise ValueError("PL objective received an unexpected dataset")
+            values = _multi_output_predictions(predictions, train.features.shape[0], output_count)
+            third_offset = np.zeros_like(values[:, 0]) if output_count == 2 else values[:, 2]
+            gradient, hessian_diagonal = stage_offset_derivatives(
+                values[:, 0],
+                values[:, 1],
+                third_offset,
+                train_positions,
+                train_layout,
+            )
+            return gradient[:, :output_count], hessian_diagonal[:, :output_count]
+
+        def valid_metric(
+            predictions: npt.NDArray[np.float64], dataset: object
+        ) -> tuple[str, float, bool]:
+            if dataset is not valid_set:
+                raise ValueError("PL validation metric received an unexpected dataset")
+            values = _multi_output_predictions(predictions, valid.features.shape[0], output_count)
+            third_offset = np.zeros_like(values[:, 0]) if output_count == 2 else values[:, 2]
+            result = top3_plackett_luce(
+                StageScores.from_stage_offsets(values[:, 0], values[:, 1], third_offset),
+                valid_positions,
+                valid_layout,
+            )
+            return PL_VALID_METRIC, float(result.race_nll.mean()), False
+
+        booster = cast(
+            PLBooster,
+            train_function(
+                {
+                    **parameters,
+                    "num_class": output_count,
+                    "objective": objective,
+                    "metric": "None",
+                    "verbosity": -1,
+                },
+                train_set,
+                num_boost_round=num_boost_round,
+                valid_sets=[valid_set],
+                valid_names=["valid"],
+                feval=valid_metric,
+                callbacks=[early_stopping(early_stopping_rounds, verbose=False)],
+            ),
+        )
     names = booster.feature_name()
     if not isinstance(names, Sequence) or tuple(cast(Sequence[str], names)) != train.feature_names:
         raise ValueError("native PL booster feature names do not match the inputs")
@@ -366,7 +496,13 @@ def fit_native_pl_booster(
     best_valid_nll = float(booster.best_score["valid"][PL_VALID_METRIC])
     if not isfinite(best_valid_nll):
         raise ValueError("LightGBM reported a non-finite validation NLL")
-    return PLBoosterFit(booster, best_iteration, best_valid_nll, train.feature_names)
+    return PLBoosterFit(
+        booster,
+        best_iteration,
+        best_valid_nll,
+        train.feature_names,
+        score_mode,
+    )
 
 
 def validate_pl_parameters(parameters: Mapping[str, object]) -> None:

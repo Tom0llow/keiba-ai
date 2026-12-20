@@ -30,7 +30,7 @@ _KEYS = {
 }
 _BOOTSTRAP_KEYS = {"resamples", "seed", "confidence"}
 _VARIANT_REQUIRED_KEYS = {"name", "excluded_columns"}
-_VARIANT_OPTIONAL_KEYS = {"temperature_mode"}
+_VARIANT_OPTIONAL_KEYS = {"temperature_mode", "score_mode"}
 
 
 def load_pl_evaluation_config(
@@ -125,7 +125,7 @@ def _variants(value: object) -> None:
         ):
             raise ValueError(
                 "each variant must contain name and excluded_columns, and only temperature_mode "
-                "may be added"
+                "and score_mode may be added"
             )
         name = variant["name"]
         if not isinstance(name, str) or not name or name in names:
@@ -141,3 +141,13 @@ def _variants(value: object) -> None:
         temperature_mode = variant.get("temperature_mode", "single")
         if not isinstance(temperature_mode, str) or temperature_mode not in {"single", "per_stage"}:
             raise ValueError("variant temperature_mode must be 'single' or 'per_stage'")
+        score_mode = variant.get("score_mode", "shared")
+        if not isinstance(score_mode, str) or score_mode not in {
+            "shared",
+            "first_stage_offset",
+            "first_third_stage_offsets",
+        }:
+            raise ValueError(
+                "variant score_mode must be shared, first_stage_offset, or "
+                "first_third_stage_offsets"
+            )

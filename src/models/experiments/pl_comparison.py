@@ -19,6 +19,7 @@ from models.evaluation.probability_metrics import (
 from models.probability.plackett_luce import (
     MarginalProbabilities,
     RaceLayout,
+    StageScores,
     StageTemperatures,
     top3_marginal_probabilities,
 )
@@ -33,6 +34,8 @@ type BoolArray = npt.NDArray[np.bool_]
 type FloatArray = npt.NDArray[np.float64]
 type IntArray = npt.NDArray[np.int64]
 type Temperature = float | StageTemperatures
+type Scores = FloatArray | StageScores
+type ScoreMode = Literal["shared", "first_stage_offset", "first_third_stage_offsets"]
 
 _LOSS_METRICS = (
     "winner_log_loss",
@@ -61,6 +64,7 @@ _STAGE_TEMPERATURE_COLUMNS = (
     "stage2_temperature",
     "stage3_temperature",
 )
+_STAGE_OFFSET_COLUMNS = ("first_stage_offset", "third_stage_offset")
 _PROBABILITY_TOLERANCE = 1e-9
 _RESIDUAL_ZERO_TOLERANCE = 1e-12
 _RESIDUAL_DEFINITION = {
@@ -149,18 +153,41 @@ class NormalizedPredictions:
     test_years: tuple[int, ...]
 
 
-def normalize_pl_predictions(predictions: pa.Table) -> NormalizedPredictions:
+def normalize_pl_predictions(
+    predictions: pa.Table,
+    score_modes: Mapping[str, object] | None = None,
+) -> NormalizedPredictions:
     """Validate, recompute, and canonically order saved PL prediction rows.
 
     Rows are paired by ``(test_year, race_id, horse_id)`` rather than their
     source order. The function rejects duplicate keys, variant-label drift,
     fold temperatures that are not constant, and stored probabilities that do
-    not reproduce from score and the selected temperature mode.
+    not reproduce from score, the stage offsets, and the selected temperature mode.
+
+    Args:
+        predictions: Saved evaluation prediction rows. The optional
+            ``first_stage_offset`` and ``third_stage_offset`` columns must be
+            present together or absent together.
+        score_modes: Score mode of each variant, read from the evaluation
+            report (ADR-052 Amendment 2). ``None`` treats every variant as
+            ``shared``. Otherwise the keys must equal the prediction variants.
+            ``shared`` requires absent or all-zero offset columns,
+            ``first_stage_offset`` requires the columns and a zero third offset,
+            and ``first_third_stage_offsets`` requires the columns.
+
+    Raises:
+        ValueError: The rows, score modes, offsets, or stored probabilities are
+            invalid or inconsistent.
     """
     _validate_prediction_schema(predictions)
     variant_names = _variant_names(predictions)
+    validated_score_modes = _score_modes(variant_names, score_modes)
     variants = {
-        name: _normalize_variant(predictions.filter(pc.equal(predictions["variant"], name)), name)
+        name: _normalize_variant(
+            predictions.filter(pc.equal(predictions["variant"], name)),
+            name,
+            validated_score_modes[name],
+        )
         for name in variant_names
     }
     reference = variants[variant_names[0]]
@@ -257,6 +284,17 @@ def _validate_prediction_schema(predictions: pa.Table) -> None:
             raise ValueError(f"predictions column {name!r} has an unexpected type")
         if predictions[name].null_count:
             raise ValueError(f"predictions column {name!r} must not contain nulls")
+    present_offset_columns = [
+        name for name in _STAGE_OFFSET_COLUMNS if name in predictions.schema.names
+    ]
+    if present_offset_columns and len(present_offset_columns) != len(_STAGE_OFFSET_COLUMNS):
+        raise ValueError("predictions must contain all stage offset columns or none")
+    for name in present_offset_columns:
+        field = predictions.schema.field(name)
+        if not field.type.equals(pa.float64()):
+            raise ValueError(f"predictions column {name!r} has an unexpected type")
+        if predictions[name].null_count:
+            raise ValueError(f"predictions column {name!r} must not contain nulls")
 
 
 def _variant_names(predictions: pa.Table) -> tuple[str, ...]:
@@ -267,7 +305,30 @@ def _variant_names(predictions: pa.Table) -> tuple[str, ...]:
     return tuple(sorted(cast(list[str], values)))
 
 
-def _normalize_variant(predictions: pa.Table, name: str) -> NormalizedVariantPredictions:
+def _score_modes(
+    variant_names: Sequence[str], score_modes: Mapping[str, object] | None
+) -> dict[str, ScoreMode]:
+    """Return validated score modes for exactly the prediction variants."""
+    if score_modes is None:
+        return {name: "shared" for name in variant_names}
+    if set(score_modes) != set(variant_names):
+        raise ValueError("score modes must cover exactly the prediction variants")
+    result: dict[str, ScoreMode] = {}
+    for name in variant_names:
+        score_mode = score_modes[name]
+        if not isinstance(score_mode, str) or score_mode not in {
+            "shared",
+            "first_stage_offset",
+            "first_third_stage_offsets",
+        }:
+            raise ValueError(f"prediction variant {name!r} has an invalid score_mode")
+        result[name] = cast(ScoreMode, score_mode)
+    return result
+
+
+def _normalize_variant(
+    predictions: pa.Table, name: str, score_mode: ScoreMode
+) -> NormalizedVariantPredictions:
     """Return one variant in its canonical key order after validation."""
     ordered = predictions.sort_by(
         [("test_year", "ascending"), ("race_id", "ascending"), ("horse_id", "ascending")]
@@ -275,12 +336,29 @@ def _normalize_variant(predictions: pa.Table, name: str) -> NormalizedVariantPre
     names = list(_REQUIRED_PREDICTION_TYPES)
     if _has_stage_temperature_columns(ordered):
         names.extend(_STAGE_TEMPERATURE_COLUMNS)
+    if _has_stage_offset_columns(ordered):
+        names.extend(_STAGE_OFFSET_COLUMNS)
     payload = ordered.select(names).to_pydict()
     test_years = _int_values(payload, "test_year", positive=True)
     race_ids = _string_values(payload, "race_id")
     horse_ids = _string_values(payload, "horse_id")
     finish_positions = _int_values(payload, "finish_position", positive=True)
     scores = _finite_float_values(payload, "score")
+    recomputation_scores: Scores = scores
+    if _has_stage_offset_columns(ordered):
+        first_stage_offset = _finite_float_values(payload, "first_stage_offset")
+        third_stage_offset = _finite_float_values(payload, "third_stage_offset")
+        if score_mode == "shared":
+            if np.any(first_stage_offset != 0.0) or np.any(third_stage_offset != 0.0):
+                raise ValueError("shared score_mode requires zero stage offsets")
+        else:
+            if score_mode == "first_stage_offset" and np.any(third_stage_offset != 0.0):
+                raise ValueError("first_stage_offset score_mode requires zero third_stage_offset")
+            recomputation_scores = StageScores.from_stage_offsets(
+                scores, first_stage_offset, third_stage_offset
+            )
+    elif score_mode != "shared":
+        raise ValueError(f"{score_mode} score_mode requires stage offset columns")
     temperatures = _positive_float_values(payload, "temperature")
     graded_rows = _bool_values(payload, "in_jra_flat_graded_stakes")
     stored_marginals = MarginalProbabilities(
@@ -314,7 +392,7 @@ def _normalize_variant(predictions: pa.Table, name: str) -> NormalizedVariantPre
     else:
         temperatures_by_year = single_temperatures
     marginals, metrics, by_year = _recompute_values(
-        scores,
+        recomputation_scores,
         finish_positions,
         layout,
         race_test_years,
@@ -444,6 +522,11 @@ def _has_stage_temperature_columns(predictions: pa.Table) -> bool:
     return all(name in predictions.schema.names for name in _STAGE_TEMPERATURE_COLUMNS)
 
 
+def _has_stage_offset_columns(predictions: pa.Table) -> bool:
+    """Return whether a validated prediction table has both stage offsets."""
+    return all(name in predictions.schema.names for name in _STAGE_OFFSET_COLUMNS)
+
+
 def _stage_temperatures_by_year(
     test_years: IntArray,
     temperatures: tuple[FloatArray, FloatArray, FloatArray],
@@ -462,7 +545,7 @@ def _stage_temperatures_by_year(
 
 
 def _recompute_values(
-    scores: FloatArray,
+    scores: Scores,
     finish_positions: IntArray,
     layout: RaceLayout,
     race_test_years: IntArray,
@@ -487,11 +570,12 @@ def _recompute_values(
         row_stop = int(race_offsets[last_race])
         yearly_layout = RaceLayout.from_group_sizes(layout.group_sizes[first_race:last_race])
         temperature = temperatures[year]
+        yearly_scores = _score_rows(scores, row_start, row_stop)
         yearly_marginals = top3_marginal_probabilities(
-            scores[row_start:row_stop], yearly_layout, temperature=temperature
+            yearly_scores, yearly_layout, temperature=temperature
         )
         yearly_metrics = race_probability_metrics(
-            scores[row_start:row_stop],
+            yearly_scores,
             finish_positions[row_start:row_stop],
             yearly_layout,
             temperature=temperature,
@@ -506,6 +590,15 @@ def _recompute_values(
         _concatenate_metrics(metrics),
         by_year,
     )
+
+
+def _score_rows(scores: Scores, start: int, stop: int) -> Scores:
+    """Return one contiguous row span while retaining stage-score structure."""
+    if isinstance(scores, StageScores):
+        return StageScores(
+            scores.first[start:stop], scores.second[start:stop], scores.third[start:stop]
+        )
+    return scores[start:stop]
 
 
 def _validate_stored_marginals(

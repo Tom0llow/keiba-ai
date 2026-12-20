@@ -370,6 +370,99 @@ def test_compare_pl_variants_recomputes_a_per_stage_evaluation(tmp_path: Path) -
         assert pooled[f"stage{index}_nll"] == pytest.approx(value, rel=1e-12)
 
 
+def test_compare_pl_variants_recomputes_stage_offset_predictions_and_checks_report_mode(
+    tmp_path: Path,
+) -> None:
+    evaluation, _, processed_root, _ = _evaluation_inputs(
+        tmp_path,
+        "variants=[{name:all_columns,excluded_columns:[]},"
+        "{name:stage_offsets,excluded_columns:[],temperature_mode:per_stage,"
+        "score_mode:first_third_stage_offsets}]",
+    )
+    comparisons = "comparisons=[{candidate:stage_offsets,baseline:all_columns}]"
+
+    result = _invoke(tmp_path / "comparison", _overrides(evaluation, processed_root, comparisons))
+
+    assert result.exit_code == 0, result.output
+    report_path = evaluation / "report.json"
+    predictions_path = evaluation / "predictions.parquet"
+    original_report = report_path.read_bytes()
+    original_predictions = read_parquet(predictions_path)
+    third_offsets = [
+        row["third_stage_offset"]
+        for row in original_predictions.to_pylist()
+        if row["variant"] == "stage_offsets"
+    ]
+    assert any(value != 0.0 for value in third_offsets)
+    cases: list[tuple[object, bool, str]] = [
+        ("shared", False, "shared score_mode requires zero stage offsets"),
+        (
+            "first_stage_offset",
+            False,
+            "first_stage_offset score_mode requires zero third_stage_offset",
+        ),
+        (
+            "first_third_stage_offsets",
+            True,
+            "first_third_stage_offsets score_mode requires stage offset columns",
+        ),
+        ("unknown", False, "PL evaluation report has invalid variant score_mode"),
+        (["shared"], False, "PL evaluation report has invalid variant score_mode"),
+    ]
+    for index, (score_mode, drop_offsets, message) in enumerate(cases):
+        report_path.write_bytes(original_report)
+        write_parquet(
+            original_predictions.drop_columns(["first_stage_offset", "third_stage_offset"])
+            if drop_offsets
+            else original_predictions,
+            predictions_path,
+        )
+        report = _json_object(report_path)
+        variants = report["variants"]
+        assert isinstance(variants, list)
+        next(item for item in variants if item["name"] == "stage_offsets")["score_mode"] = (
+            score_mode
+        )
+        _write_json_object(report_path, report)
+        output = tmp_path / f"mismatch_{index}"
+
+        mismatch = _invoke(output, _overrides(evaluation, processed_root, comparisons))
+
+        assert mismatch.exit_code == 1, score_mode
+        assert message in mismatch.stderr, score_mode
+        assert not output.exists()
+
+
+def test_compare_pl_variants_reads_an_evaluation_without_stage_offsets_or_score_modes(
+    tmp_path: Path,
+) -> None:
+    evaluation, _, processed_root, _ = _evaluation_inputs(tmp_path)
+    with_offsets = tmp_path / "with_offsets"
+    assert _invoke(with_offsets, _overrides(evaluation, processed_root)).exit_code == 0
+    predictions_path = evaluation / "predictions.parquet"
+    write_parquet(
+        read_parquet(predictions_path).drop_columns(["first_stage_offset", "third_stage_offset"]),
+        predictions_path,
+    )
+    report_path = evaluation / "report.json"
+    report = _json_object(report_path)
+    variants = report["variants"]
+    assert isinstance(variants, list)
+    for variant in variants:
+        assert isinstance(variant, dict)
+        del variant["score_mode"]
+    _write_json_object(report_path, report)
+    legacy = tmp_path / "legacy"
+
+    result = _invoke(legacy, _overrides(evaluation, processed_root))
+
+    assert result.exit_code == 0, result.output
+    expected = _json_object(with_offsets / "report.json")
+    actual = _json_object(legacy / "report.json")
+    for key in ("test_years", "variants", "comparisons", "segments"):
+        assert actual[key] == expected[key]
+
+
 def test_compare_pl_variants_reads_predictions_without_stage_temperature_columns(
     tmp_path: Path,
 ) -> None:
@@ -444,6 +537,26 @@ def test_stage_temperatures_profile_compares_per_stage_against_one_temperature()
 
     assert config["comparisons"] == [
         {"candidate": "all_columns_stage_temperatures", "baseline": "all_columns"}
+    ]
+    assert config["bootstrap"] == compare["bootstrap"]
+
+
+def test_stage_offsets_profile_compares_each_offset_mode_against_the_shared_score() -> None:
+    overrides = (
+        "evaluation_path=evaluation",
+        "pl_report_sha256=" + "a" * 64,
+        "pl_predictions_sha256=" + "b" * 64,
+        "processed_root=processed",
+    )
+    compare = load_pl_comparison_config(
+        CONFIGS,
+        overrides=(*overrides, "comparisons=[{candidate:candidate,baseline:baseline}]"),
+    )
+    config = load_pl_comparison_config(CONFIGS, config_name="stage_offsets", overrides=overrides)
+
+    assert config["comparisons"] == [
+        {"candidate": "all_columns_first_stage_offset", "baseline": "all_columns"},
+        {"candidate": "all_columns_first_third_stage_offsets", "baseline": "all_columns"},
     ]
     assert config["bootstrap"] == compare["bootstrap"]
 
