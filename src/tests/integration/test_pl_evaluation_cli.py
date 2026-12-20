@@ -392,6 +392,67 @@ def test_evaluate_pl_failures_leave_no_output_or_staging(
     assert sorted(path.name for path in tmp_path.iterdir()) == ["datamart", "processed"]
 
 
+@pytest.mark.parametrize("score_mode", ["null", "unknown"])
+def test_evaluate_pl_rejects_invalid_score_mode_before_reading_the_datamart(
+    tmp_path: Path, score_mode: str
+) -> None:
+    datamart = tmp_path / "datamart"
+    processed_root = tmp_path / "processed"
+    race_ids = [f"{year}0101010101{race + 1:02d}" for year in YEARS for race in range(30)]
+    digest = _write_datamart(datamart, _write_snapshot(processed_root, race_ids))
+
+    with patch(
+        "make_datamart.tables.reference.read_reference_datamart",
+        side_effect=AssertionError("datamart was read before score_mode validation"),
+    ) as full_read:
+        result = _invoke(
+            tmp_path / "evaluation",
+            _overrides(
+                datamart,
+                digest,
+                processed_root,
+                f"variants=[{{name:bad,excluded_columns:[],score_mode:{score_mode}}}]",
+            ),
+        )
+
+    full_read.assert_not_called()
+    assert result.exit_code == 1
+    assert "score_mode" in result.stderr
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["datamart", "processed"]
+
+
+def test_evaluate_pl_accepts_every_score_and_temperature_mode_combination(tmp_path: Path) -> None:
+    datamart = tmp_path / "datamart"
+    processed_root = tmp_path / "processed"
+    race_ids = [f"{year}0101010101{race + 1:02d}" for year in YEARS for race in range(30)]
+    digest = _write_datamart(datamart, _write_snapshot(processed_root, race_ids))
+    modes = (
+        ("single", "shared"),
+        ("per_stage", "shared"),
+        ("single", "first_stage_offset"),
+        ("per_stage", "first_stage_offset"),
+        ("single", "first_third_stage_offsets"),
+        ("per_stage", "first_third_stage_offsets"),
+    )
+    variants = ",".join(
+        "{name:mode_"
+        f"{index},excluded_columns:[],temperature_mode:{temperature_mode},score_mode:{score_mode}"
+        + "}"
+        for index, (temperature_mode, score_mode) in enumerate(modes)
+    )
+
+    result = _invoke(
+        tmp_path / "evaluation",
+        _overrides(datamart, digest, processed_root, f"variants=[{variants}]"),
+    )
+
+    assert result.exit_code == 0, result.output
+    report = json.loads((tmp_path / "evaluation" / "report.json").read_text(encoding="utf-8"))
+    assert [
+        (variant["temperature_mode"], variant["score_mode"]) for variant in report["variants"]
+    ] == list(modes)
+
+
 def test_evaluate_pl_rejects_existing_output_and_unresolved_settings(tmp_path: Path) -> None:
     datamart = tmp_path / "datamart"
     processed_root = tmp_path / "processed"
@@ -492,6 +553,42 @@ def test_stage_temperatures_profile_compares_one_and_per_stage_temperatures_on_2
             "name": "all_columns_stage_temperatures",
             "excluded_columns": [],
             "temperature_mode": "per_stage",
+        },
+    ]
+    for key in (
+        "lightgbm",
+        "num_boost_round",
+        "early_stopping_rounds",
+        "temperature_bounds",
+        "probability_chunk_races",
+        "bootstrap",
+        "probability_bands",
+        "odds_bands",
+    ):
+        assert config[key] == measure[key]
+
+
+def test_stage_offsets_profile_compares_the_shared_score_with_two_offset_modes_on_2021_to_2025() -> (
+    None
+):
+    measure = load_pl_evaluation_config(CONFIGS, config_name="measure", overrides=_BASE)
+    config = load_pl_evaluation_config(CONFIGS, config_name="stage_offsets", overrides=_BASE)
+
+    assert config["train_start_year"] == 2006
+    assert config["test_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert config["variants"] == [
+        {"name": "all_columns", "excluded_columns": []},
+        {
+            "name": "all_columns_first_stage_offset",
+            "excluded_columns": [],
+            "temperature_mode": "per_stage",
+            "score_mode": "first_stage_offset",
+        },
+        {
+            "name": "all_columns_first_third_stage_offsets",
+            "excluded_columns": [],
+            "temperature_mode": "per_stage",
+            "score_mode": "first_third_stage_offsets",
         },
     ]
     for key in (

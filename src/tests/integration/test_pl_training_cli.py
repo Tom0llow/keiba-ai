@@ -199,6 +199,10 @@ def test_train_pl_publishes_a_model_readable_by_its_manifest_identity(
             ("+variant.temperature_mode=per_stage",),
             "variant must contain name and excluded_columns",
         ),
+        (
+            ("+variant.score_mode=first_stage_offset",),
+            "variant must contain name and excluded_columns",
+        ),
         ((), "excludes every column"),
     ],
 )

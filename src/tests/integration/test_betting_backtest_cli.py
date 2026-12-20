@@ -291,6 +291,27 @@ def _joint_inputs(tmp_path: Path) -> list[str]:
     ]
 
 
+def _with_pl_variant_modes(
+    tmp_path: Path,
+    overrides: list[str],
+    *,
+    score_mode: object,
+    temperature_mode: object,
+) -> list[str]:
+    """Update the selected fixture variant mode and return a newly pinned override list."""
+    report_path = tmp_path / "pl" / "report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    variant = report["config"]["variants"][0]
+    variant["score_mode"] = score_mode
+    variant["temperature_mode"] = temperature_mode
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    digest = hashlib.sha256(report_path.read_bytes()).hexdigest()
+    return [
+        f"pl_report_sha256={digest}" if value.startswith("pl_report_sha256=") else value
+        for value in overrides
+    ]
+
+
 def _invoke(output: Path, overrides: list[str], config_name: str = "measure") -> Result:
     return CliRunner().invoke(
         app,
@@ -386,6 +407,81 @@ def test_backtest_betting_records_the_joint_sizing_override(tmp_path: Path) -> N
     assert result.exit_code == 0, result.stderr
     report = json.loads((tmp_path / "backtest" / "report.json").read_text(encoding="utf-8"))
     assert report["config"]["sizing"] == "joint"
+
+
+@pytest.mark.parametrize(
+    ("score_mode", "temperature_mode"),
+    [
+        ("first_stage_offset", "single"),
+        ("first_third_stage_offsets", "per_stage"),
+        ("shared", "per_stage"),
+    ],
+)
+def test_backtest_betting_accepts_nondefault_pl_modes_with_independent_sizing(
+    tmp_path: Path, score_mode: str, temperature_mode: str
+) -> None:
+    overrides = _with_pl_variant_modes(
+        tmp_path,
+        _inputs(tmp_path),
+        score_mode=score_mode,
+        temperature_mode=temperature_mode,
+    )
+
+    result = _invoke(tmp_path / "backtest", overrides)
+
+    assert result.exit_code == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("score_mode", "temperature_mode"),
+    [
+        ("first_stage_offset", "single"),
+        ("first_third_stage_offsets", "per_stage"),
+        ("shared", "per_stage"),
+    ],
+)
+def test_backtest_betting_rejects_nondefault_pl_modes_with_joint_sizing_before_reading_predictions(
+    tmp_path: Path, score_mode: str, temperature_mode: str
+) -> None:
+    overrides = _with_pl_variant_modes(
+        tmp_path,
+        _joint_inputs(tmp_path),
+        score_mode=score_mode,
+        temperature_mode=temperature_mode,
+    )
+
+    with patch.object(FixedSnapshot, "__init__", side_effect=AssertionError("read")) as opened:
+        result = _invoke(tmp_path / "backtest", [*overrides, "+sizing=joint"])
+
+    opened.assert_not_called()
+    assert result.exit_code == 1
+    assert "joint sizing requires score_mode shared and temperature_mode single" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("score_mode", "temperature_mode", "message"),
+    [
+        ("unknown", "single", "invalid selected variant score_mode"),
+        (["shared"], "single", "invalid selected variant score_mode"),
+        ("shared", {"mode": "single"}, "invalid selected variant temperature_mode"),
+    ],
+)
+def test_backtest_betting_rejects_invalid_pl_variant_modes_before_reading_predictions(
+    tmp_path: Path, score_mode: object, temperature_mode: object, message: str
+) -> None:
+    overrides = _with_pl_variant_modes(
+        tmp_path,
+        _inputs(tmp_path),
+        score_mode=score_mode,
+        temperature_mode=temperature_mode,
+    )
+
+    with patch.object(FixedSnapshot, "__init__", side_effect=AssertionError("read")) as opened:
+        result = _invoke(tmp_path / "backtest", overrides)
+
+    opened.assert_not_called()
+    assert result.exit_code == 1
+    assert message in result.stderr
 
 
 def test_held_reader_returns_only_target_entries_and_checks_the_hash(tmp_path: Path) -> None:

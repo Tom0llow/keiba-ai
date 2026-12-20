@@ -52,6 +52,7 @@ _STAGE_TEMPERATURE_COLUMNS = (
     "stage2_temperature",
     "stage3_temperature",
 )
+_STAGE_OFFSET_COLUMNS = ("first_stage_offset", "third_stage_offset")
 _LOSS_METRICS = (
     "winner_log_loss",
     "multiclass_brier",
@@ -141,6 +142,7 @@ def model_compare_pl_variants(
         prediction_columns = (
             *_PREDICTION_COLUMNS,
             *(name for name in _STAGE_TEMPERATURE_COLUMNS if name in prediction_schema.names),
+            *(name for name in _STAGE_OFFSET_COLUMNS if name in prediction_schema.names),
         )
         predictions = read_parquet(predictions_path, columns=prediction_columns)
         _validate_prediction_report_identity(
@@ -148,7 +150,10 @@ def model_compare_pl_variants(
             cast(tuple[str, ...], evaluation["variant_names"]),
             cast(tuple[int, ...], evaluation["test_years"]),
         )
-        normalized = normalize_pl_predictions(predictions)
+        normalized = normalize_pl_predictions(
+            predictions,
+            cast(Mapping[str, object], evaluation["score_modes"]),
+        )
         if normalized.test_years != evaluation["test_years"]:
             raise ValueError("prediction test_years differ from the PL evaluation report")
         _validate_report_averages(evaluation["report"], normalized)
@@ -286,11 +291,23 @@ def _evaluation_report(data: bytes, comparisons: Sequence[VariantComparison]) ->
     variants = report.get("variants")
     if not isinstance(variants, list):
         raise ValueError("PL evaluation report has no variants")
-    names = {
-        item.get("name")
-        for item in variants
-        if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
-    }
+    score_modes: dict[str, object] = {}
+    for item in variants:
+        if not isinstance(item, dict):
+            raise ValueError("PL evaluation report has invalid variants")
+        name = item.get("name")
+        if not isinstance(name, str) or not name or name in score_modes:
+            raise ValueError("PL evaluation report has invalid variants")
+        # Reports written before ADR-056 have no score_mode; their variants used shared scores.
+        score_mode = item.get("score_mode", "shared")
+        if not isinstance(score_mode, str) or score_mode not in {
+            "shared",
+            "first_stage_offset",
+            "first_third_stage_offsets",
+        }:
+            raise ValueError("PL evaluation report has invalid variant score_mode")
+        score_modes[name] = score_mode
+    names = set(score_modes)
     if len(names) != len(variants):
         raise ValueError("PL evaluation report has invalid variants")
     for comparison in comparisons:
@@ -319,7 +336,8 @@ def _evaluation_report(data: bytes, comparisons: Sequence[VariantComparison]) ->
         raise ValueError("PL evaluation report has invalid datamart or graded-source identity")
     return {
         "report": report,
-        "variant_names": tuple(sorted(cast(set[str], names))),
+        "variant_names": tuple(sorted(names)),
+        "score_modes": score_modes,
         "test_years": test_years,
         "datamart_path": path,
         "datamart_manifest_sha256": manifest_sha256,

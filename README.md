@@ -646,9 +646,10 @@ uv run python src/main.py model evaluate-pl --config-name measure --override pro
 パス、`datamart build-reference`が出したmanifestのSHA-256は`--override`で渡す。手順・出力形式・結果は
 [着順確率モデルの評価](docs/experiments/pl-probability-model.md)と
 [ADR-035](docs/decisions/ADR-035-evaluate-top3-plackett-luce-probabilities-on-yearly-folds.md)を参照する。
-設定の`lightgbm`では、objective・metric・反復数・early stopping・verbosity・`use_missing`・`zero_as_missing`を指定できず、
-boostingは`gbdt`だけを許す（反復数とearly stoppingは`num_boost_round`・`early_stopping_rounds`で指定する。最終学習の
-`model train-pl`と共通の予約キー。ADR-035 Amendment 2）。
+設定の`lightgbm`では、objective・metric・反復数・early stopping・verbosity・`use_missing`・`zero_as_missing`・
+`num_class`・`num_classes`を指定できず、boostingは`gbdt`だけを許す（反復数とearly stoppingは`num_boost_round`・
+`early_stopping_rounds`で指定する。最終学習の`model train-pl`と共通の予約キー。ADR-035 Amendment 2・4。
+出力の数は`score_mode`で決まる）。
 
 variantには任意のキー`temperature_mode`を書ける。値は`single`（省略時と同じ。1つの温度）か`per_stage`
 （1〜3着の段ごとの温度、[ADR-055](docs/decisions/ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)）である。
@@ -656,13 +657,23 @@ variantには任意のキー`temperature_mode`を書ける。値は`single`（�
 予測表の`stage1_temperature`〜`stage3_temperature`に、その温度を記録する。`temperature`は、どちらでも1つの温度である。
 `model train-pl`はこのキーを受け付けない。
 
+variantには任意のキー`score_mode`も書ける。値は`shared`（省略時と同じ。1頭に1つのスコア）、`first_stage_offset`
+（共通のスコア`s`と1着の段の追加スコア`d₁`の2出力で、段のスコアは`(s+d₁, s, s)`）、`first_third_stage_offsets`
+（さらに3着の段の追加スコア`d₃`を持つ3出力で、`(s+d₁, s, s+d₃)`）である
+（[ADR-056](docs/decisions/ADR-056-compare-pl-stage-offset-scores.md)）。`temperature_mode`とは独立に組み合わせられる。
+reportの`variants[]`に`score_mode`を記録し、予測表の`score`の直後に`first_stage_offset`・`third_stage_offset`の2列を出す
+（`shared`では0.0）。`score`はどの方式でも共通のスコア`s`である。`model train-pl`はこのキーを受け付けない。
+
 段階3の精度改善は、test 2021〜2025年でseed 0と1の2回比べて選ぶ
 （[ADR-054](docs/decisions/ADR-054-select-stage-3-improvements-on-2021-2025-and-confirm-on-2026.md)）。
-段ごとの温度の比較は`stage_temperatures` profileで行う。seed 1は`--override lightgbm.seed=1`で指定する。
+段ごとの温度の比較は`stage_temperatures` profile、段の追加スコアの比較（ADR-054 Amendment 1の探索的Stage A）は
+`stage_offsets` profileで行う。seed 1は`--override lightgbm.seed=1`で指定する。
 
 ```powershell
 uv run python src/main.py model evaluate-pl --config-name stage_temperatures --override processed_root=data/processed --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --output output/pl-stage-temperatures-2021-2025-seed0
 uv run python src/main.py model evaluate-pl --config-name stage_temperatures --override processed_root=data/processed --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override lightgbm.seed=1 --output output/pl-stage-temperatures-2021-2025-seed1
+uv run python src/main.py model evaluate-pl --config-name stage_offsets --override processed_root=data/processed --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --output output/pl-stage-offsets-2021-2025-seed0
+uv run python src/main.py model evaluate-pl --config-name stage_offsets --override processed_root=data/processed --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override lightgbm.seed=1 --output output/pl-stage-offsets-2021-2025-seed1
 ```
 
 ### 公開済みPL評価のvariantを比較する
@@ -692,6 +703,11 @@ hashと識別、設定、provenance、test年、variantごとの指標、候補�
 無ければ`temperature`を全段に使う（ADR-052 Amendment 1）。段ごとの温度の評価は、`stage_temperatures` profile
 （`configs/pl_comparison/stage_temperatures.yaml`。候補`all_columns_stage_temperatures`、基準`all_columns`）で
 `--config-name stage_temperatures`を付けて比べる。
+予測表に`first_stage_offset`・`third_stage_offset`の2列があれば、評価reportのvariantごとの`score_mode`と照合し、
+`shared`以外では段のスコアで確率と指標を計算し直す（ADR-052 Amendment 2）。2列が無い既存の予測表と、
+`score_mode`が無い既存のreportは`shared`として読む。段の追加スコアの評価は、`stage_offsets` profile
+（`configs/pl_comparison/stage_offsets.yaml`。候補`all_columns_first_stage_offset`と
+`all_columns_first_third_stage_offsets`、基準`all_columns`）で`--config-name stage_offsets`を付けて比べる。
 比較の各scopeは`pooled`と`by_test_year`を持ち、空でない値では`race_count`を9指標と同じ階層に
 1回だけ記録する。各指標には`candidate_mean`、`baseline_mean`、`mean_difference`、
 `confidence_interval_lower`、`confidence_interval_upper`、`conclusion`を記録する。
@@ -800,6 +816,8 @@ uv run python src/main.py model evaluate-final-odds --config-name measure --over
 その年より前の重賞の定額の回収率で方法を選ぶ（[ADR-044](docs/decisions/ADR-044-select-a-selection-bias-estimate-each-year-from-earlier-graded-flat-results.md)）。金額配分は
 省略時は独立ケリーで、`--override +sizing=joint`を指定すると同じレースの候補を同時ケリーで配分する（[ADR-053](docs/decisions/ADR-053-add-joint-kelly-sizing-to-betting-backtests.md)）。
 `model fit-betting-estimator`は`joint`のreportを拒否し、当日の購入案は独立ケリーのままとする。
+`joint`では、PLの評価で選んだvariantの`score_mode`が`shared`、`temperature_mode`が`single`でなければ、予測表を読む前に拒否する
+（[ADR-053](docs/decisions/ADR-053-add-joint-kelly-sizing-to-betting-backtests.md) Amendment 1）。独立ケリーは、どの方式の予測も受け付ける。
 
 ```powershell
 uv run python src/main.py model backtest-betting --config-name measure --override processed_root=data/processed --override pl_evaluation_path=<PLの評価の出力> --override pl_predictions_sha256=<SHA-256> --override pl_report_sha256=<SHA-256> --output output/ev-betting-backtest-2016-2025

@@ -1,0 +1,10 @@
+defaults:
+  - compare
+  - _self_
+# Exploratory Stage A of ADR-054 (Amendment 1) for ADR-056: each stage-offset candidate against the
+# shared-score baseline in a stage_offsets evaluation. Pass the evaluation and its hashes with --override.
+comparisons:
+  - candidate: all_columns_first_stage_offset
+    baseline: all_columns
+  - candidate: all_columns_first_third_stage_offsets
+    baseline: all_columns

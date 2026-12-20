@@ -68,6 +68,21 @@ def test_race_predictions_accept_rows_with_stage_temperature_columns() -> None:
     assert set(predictions) == {RACE}
 
 
+def test_race_predictions_accept_rows_with_stage_offset_columns() -> None:
+    rows = [
+        {
+            **row,
+            "first_stage_offset": 0.1,
+            "third_stage_offset": -0.1,
+        }
+        for row in prediction_rows(RACE)
+    ]
+
+    predictions = race_predictions(rows, variant="all_columns", test_years=(2025,))
+
+    assert set(predictions) == {RACE}
+
+
 def test_race_predictions_do_not_depend_on_finish_positions() -> None:
     rows = prediction_rows(RACE)
     shuffled = [{**row, "finish_position": 9 - int(str(row["finish_position"]))} for row in rows]

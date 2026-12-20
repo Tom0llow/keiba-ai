@@ -11,6 +11,7 @@ import numpy.typing as npt
 
 from models.probability.plackett_luce import (
     RaceLayout,
+    StageScores,
     StageTemperatures,
     top3_plackett_luce,
 )
@@ -49,7 +50,7 @@ class StageTemperatureCalibration:
 
 
 def calibrate_temperature(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     finish_positions: npt.ArrayLike,
     layout: RaceLayout,
     *,
@@ -62,6 +63,8 @@ def calibrate_temperature(
     The optimization uses golden-section search over ``log(1 / temperature)``.
     This makes the result deterministic and optimizes the convex inverse-
     temperature objective without preferring either end of the temperature range.
+    With ``StageScores`` (ADR-056), the one temperature divides every stage's
+    own scores.
     """
     minimum_temperature, maximum_temperature = _temperature_bounds(temperature_bounds)
     tolerance_value = _positive_finite(tolerance, "tolerance")
@@ -78,7 +81,7 @@ def calibrate_temperature(
 
 
 def calibrate_stage_temperatures(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     finish_positions: npt.ArrayLike,
     layout: RaceLayout,
     *,
@@ -91,6 +94,8 @@ def calibrate_stage_temperatures(
     Stage ``k``'s NLL depends only on its own temperature, so minimizing the
     top-three NLL over three temperatures separates into one search per stage.
     Every stage uses the same golden-section search as ``calibrate_temperature``.
+    With ``StageScores`` (ADR-056), stage ``k``'s temperature divides the
+    stage-``k`` scores.
     """
     minimum_temperature, maximum_temperature = _temperature_bounds(temperature_bounds)
     tolerance_value = _positive_finite(tolerance, "tolerance")
@@ -200,7 +205,7 @@ def _positive_finite(value: object, name: str) -> float:
 
 
 def _mean_race_nll(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     finish_positions: npt.ArrayLike,
     layout: RaceLayout,
     *,
@@ -212,7 +217,7 @@ def _mean_race_nll(
 
 
 def _mean_stage_nll(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     finish_positions: npt.ArrayLike,
     layout: RaceLayout,
     *,

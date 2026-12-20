@@ -248,6 +248,18 @@ def test_pl_report_builds_one_child_per_variant_with_report_values() -> None:
     assert len(metrics) == 6 + 2 * 2 * 6 * 5 + 3 * 2 + 2 * 6
 
 
+def test_pl_report_records_score_mode_when_present_and_accepts_older_reports() -> None:
+    current = pl_report()
+    variants = cast(list[dict[str, object]], current["variants"])
+    variants[0]["score_mode"] = "first_stage_offset"
+
+    record = _record(current)
+
+    assert record.children[0].params["score_mode"] == "first_stage_offset"
+    assert "score_mode" not in record.children[1].params
+    assert len(_record(pl_report()).children) == 2
+
+
 def test_pl_report_records_per_stage_temperatures_and_accepts_older_folds() -> None:
     report = pl_report()
     fold = _fold_variant(report)

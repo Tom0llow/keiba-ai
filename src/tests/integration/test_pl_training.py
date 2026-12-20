@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import pytest
@@ -18,7 +18,7 @@ from models.experiments.pl_training import (
     variant_columns,
 )
 from models.probability.calibration import calibrate_temperature
-from models.probability.plackett_luce import RaceLayout, top3_plackett_luce
+from models.probability.plackett_luce import RaceLayout, StageScores, top3_plackett_luce
 from tests.pl_fixtures import pl_parameters, synthetic_race_arrays
 
 
@@ -39,6 +39,53 @@ def _split() -> tuple[RaceArrays, RaceArrays, RaceArrays]:
 def _mean_nll(scores: np.ndarray, arrays: RaceArrays) -> float:
     layout = RaceLayout.from_group_sizes(arrays.group_sizes.tolist())
     return float(top3_plackett_luce(scores, arrays.finish_positions, layout).race_nll.mean())
+
+
+def _sample_pl_index(generator: np.random.Generator, scores: np.ndarray) -> int:
+    shifted = scores - scores.max()
+    probabilities = np.exp(shifted)
+    probabilities /= probabilities.sum()
+    return int(generator.choice(len(scores), p=probabilities))
+
+
+def _stage_offset_split() -> tuple[RaceArrays, RaceArrays, RaceArrays]:
+    arrays = synthetic_race_arrays(
+        (2020, 2021, 2022),
+        races_per_year=70,
+        seed=17,
+        random_finishes=True,
+    ).columns(("signal", "noise"))
+    generator = np.random.default_rng(23)
+    positions = np.empty_like(arrays.finish_positions)
+    start = 0
+    for group_size in arrays.group_sizes:
+        stop = start + int(group_size)
+        rows = np.arange(start, stop)
+        first = rows[_sample_pl_index(generator, 2.5 * arrays.features[rows, 0])]
+        after_first = rows[rows != first]
+        second = int(generator.choice(after_first))
+        after_second = after_first[after_first != second]
+        third = after_second[_sample_pl_index(generator, 2.5 * arrays.features[after_second, 1])]
+        remainder = after_second[after_second != third]
+        order = np.concatenate(
+            (np.asarray((first, second, third)), generator.permutation(remainder))
+        )
+        positions[order] = np.arange(1, len(order) + 1)
+        start = stop
+    scored = replace(arrays, finish_positions=positions)
+    return _year(scored, 2020), _year(scored, 2021), _year(scored, 2022)
+
+
+def _stage_offset_nll(
+    values: tuple[np.ndarray, np.ndarray, np.ndarray], arrays: RaceArrays
+) -> float:
+    layout = RaceLayout.from_group_sizes(arrays.group_sizes.tolist())
+    scores = StageScores.from_stage_offsets(*values)
+    return float(top3_plackett_luce(scores, arrays.finish_positions, layout).race_nll.mean())
+
+
+def _stage_offset_parameters() -> dict[str, object]:
+    return {**pl_parameters(), "learning_rate": 0.15, "min_data_in_leaf": 10}
 
 
 def test_pl_booster_learns_the_signal_and_reports_its_validation_nll() -> None:
@@ -104,6 +151,89 @@ def test_pl_booster_is_deterministic() -> None:
     np.testing.assert_array_equal(first.predict_scores(test), second.predict_scores(test))
 
 
+def test_first_stage_offset_learns_first_stage_signal_and_rejects_wrong_prediction_api() -> None:
+    train, valid, test = _stage_offset_split()
+    parameters = _stage_offset_parameters()
+    shared = fit_native_pl_booster(
+        train,
+        valid,
+        parameters=parameters,
+        num_boost_round=100,
+        early_stopping_rounds=10,
+    )
+    first_stage = fit_native_pl_booster(
+        train,
+        valid,
+        parameters=parameters,
+        num_boost_round=100,
+        early_stopping_rounds=10,
+        score_mode="first_stage_offset",
+    )
+
+    valid_offsets = first_stage.predict_stage_offsets(valid)
+    test_offsets = first_stage.predict_stage_offsets(test)
+
+    assert first_stage.score_mode == "first_stage_offset"
+    assert first_stage.best_valid_nll < shared.best_valid_nll
+    assert first_stage.best_valid_nll == pytest.approx(
+        _stage_offset_nll(valid_offsets, valid), rel=1e-9
+    )
+    assert np.corrcoef(test_offsets[1], test.features[:, 0])[0, 1] > 0.4
+    assert np.all(test_offsets[2] == 0.0)
+    with pytest.raises(ValueError, match="predict_scores"):
+        first_stage.predict_scores(test)
+    with pytest.raises(ValueError, match="predict_stage_offsets"):
+        shared.predict_stage_offsets(test)
+
+
+def test_first_third_stage_offsets_return_finite_nonzero_third_scores() -> None:
+    train, valid, test = _stage_offset_split()
+
+    fit = fit_native_pl_booster(
+        train,
+        valid,
+        parameters=_stage_offset_parameters(),
+        num_boost_round=100,
+        early_stopping_rounds=10,
+        score_mode="first_third_stage_offsets",
+    )
+    valid_offsets = fit.predict_stage_offsets(valid)
+    test_offsets = fit.predict_stage_offsets(test)
+
+    assert fit.score_mode == "first_third_stage_offsets"
+    assert all(np.all(np.isfinite(values)) for values in test_offsets)
+    assert np.any(test_offsets[2] != 0.0)
+    assert fit.best_valid_nll == pytest.approx(_stage_offset_nll(valid_offsets, valid), rel=1e-9)
+
+
+@pytest.mark.parametrize("score_mode", ["first_stage_offset", "first_third_stage_offsets"])
+def test_stage_offset_boosters_are_deterministic(
+    score_mode: Literal["first_stage_offset", "first_third_stage_offsets"],
+) -> None:
+    train, valid, test = _stage_offset_split()
+    first = fit_native_pl_booster(
+        train,
+        valid,
+        parameters=_stage_offset_parameters(),
+        num_boost_round=60,
+        early_stopping_rounds=10,
+        score_mode=score_mode,
+    )
+    second = fit_native_pl_booster(
+        train,
+        valid,
+        parameters=_stage_offset_parameters(),
+        num_boost_round=60,
+        early_stopping_rounds=10,
+        score_mode=score_mode,
+    )
+
+    for first_values, second_values in zip(
+        first.predict_stage_offsets(test), second.predict_stage_offsets(test), strict=True
+    ):
+        np.testing.assert_array_equal(first_values, second_values)
+
+
 def test_final_fit_rejects_valid_missing_values_in_columns_complete_in_train() -> None:
     arrays = synthetic_race_arrays(
         (2020, 2021, 2022), races_per_year=40, seed=13, incomplete_market_race=False
@@ -150,6 +280,44 @@ def test_pl_booster_rejects_reserved_parameters_and_other_boosters(
             parameters={**pl_parameters(), **override},
             num_boost_round=10,
             early_stopping_rounds=2,
+        )
+
+
+@pytest.mark.parametrize("parameter_name", ["num_class", "num_classes"])
+@pytest.mark.parametrize(
+    "score_mode", ["shared", "first_stage_offset", "first_third_stage_offsets"]
+)
+def test_pl_booster_rejects_output_count_parameters_for_every_score_mode(
+    parameter_name: str,
+    score_mode: Literal["shared", "first_stage_offset", "first_third_stage_offsets"],
+) -> None:
+    train, valid, _ = _split()
+
+    with pytest.raises(ValueError, match="reserved"):
+        fit_native_pl_booster(
+            train,
+            valid,
+            parameters={**pl_parameters(), parameter_name: 2},
+            num_boost_round=10,
+            early_stopping_rounds=2,
+            score_mode=score_mode,
+        )
+
+
+@pytest.mark.parametrize("score_mode", ["unknown", None, True])
+def test_pl_booster_rejects_invalid_score_modes_before_training(score_mode: object) -> None:
+    train, valid, _ = _split()
+
+    with pytest.raises(ValueError, match="score_mode"):
+        fit_native_pl_booster(
+            train,
+            valid,
+            parameters=pl_parameters(),
+            num_boost_round=10,
+            early_stopping_rounds=2,
+            score_mode=cast(
+                Literal["shared", "first_stage_offset", "first_third_stage_offsets"], score_mode
+            ),
         )
 
 
@@ -251,6 +419,10 @@ def test_variant_columns_reject_unknown_or_all_excluded_columns(
         (
             {"variant": PLVariant("all_columns", temperature_mode="per_stage")},
             "temperature_mode single",
+        ),
+        (
+            {"variant": PLVariant("all_columns", score_mode="first_stage_offset")},
+            "score_mode shared",
         ),
     ],
 )

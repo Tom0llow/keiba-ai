@@ -23,6 +23,7 @@ from models.experiments.pl_comparison import (
 )
 from models.probability.plackett_luce import (
     RaceLayout,
+    StageScores,
     StageTemperatures,
     top3_marginal_probabilities,
 )
@@ -87,6 +88,7 @@ def _prediction_table(
     temperatures: Mapping[str, Mapping[int, float]] | None = None,
     stage_temperatures: StageTemperatureSets | None = None,
     scores_by_variant: ScoreSets | None = None,
+    with_stage_offsets: bool = False,
 ) -> pa.Table:
     rows: list[dict[str, object]] = []
     selected_temperatures = _TEMPERATURES if temperatures is None else temperatures
@@ -101,8 +103,19 @@ def _prediction_table(
                 if stage_temperatures is not None
                 else temperature
             )
+            first_stage_offset = (
+                np.array([0.25, -0.15, 0.05]) if variant == "candidate" else np.zeros(3)
+            )
+            third_stage_offset = (
+                np.array([-0.1, 0.0, 0.15]) if variant == "candidate" else np.zeros(3)
+            )
+            probability_scores = (
+                StageScores.from_stage_offsets(scores, first_stage_offset, third_stage_offset)
+                if with_stage_offsets
+                else scores
+            )
             marginals = top3_marginal_probabilities(
-                scores,
+                probability_scores,
                 RaceLayout((3,)),
                 temperature=calibrated_temperature,
             )
@@ -129,6 +142,13 @@ def _prediction_table(
                             "stage1_temperature": stage_values.first,
                             "stage2_temperature": stage_values.second,
                             "stage3_temperature": stage_values.third,
+                        }
+                    )
+                if with_stage_offsets:
+                    row.update(
+                        {
+                            "first_stage_offset": float(first_stage_offset[horse_index - 1]),
+                            "third_stage_offset": float(third_stage_offset[horse_index - 1]),
                         }
                     )
                 variant_rows.append(row)
@@ -480,6 +500,101 @@ def test_normalization_recomputes_with_yearly_stage_temperatures() -> None:
                 rtol=0.0,
                 atol=1e-12,
             )
+
+
+def test_normalization_recomputes_stage_offset_scores_with_stage_temperatures() -> None:
+    normalized = normalize_pl_predictions(
+        _prediction_table(stage_temperatures=_STAGE_TEMPERATURES, with_stage_offsets=True),
+        {"candidate": "first_third_stage_offsets", "baseline": "shared"},
+    )
+
+    expected = []
+    for race_index, race in enumerate(_RACES):
+        scores = _SCORES["candidate"][race_index]
+        expected.append(
+            race_probability_metrics(
+                StageScores.from_stage_offsets(
+                    scores,
+                    np.array([0.25, -0.15, 0.05]),
+                    np.array([-0.1, 0.0, 0.15]),
+                ),
+                np.asarray(race.finish_positions, dtype=np.int64),
+                RaceLayout((3,)),
+                temperature=_STAGE_TEMPERATURES["candidate"][race.year],
+            )
+        )
+    observed = normalized.variants["candidate"].metrics
+    for name in (
+        "winner_log_loss",
+        "multiclass_brier",
+        "exacta_log_loss",
+        "quinella_log_loss",
+        "trifecta_log_loss",
+        "trio_log_loss",
+        "stage_nll",
+    ):
+        np.testing.assert_allclose(
+            getattr(observed, name),
+            np.concatenate([getattr(metric, name) for metric in expected]),
+            rtol=0.0,
+            atol=1e-12,
+        )
+
+
+def test_normalization_rejects_incomplete_or_incompatible_stage_offset_columns() -> None:
+    predictions = _prediction_table(with_stage_offsets=True)
+    rows = predictions.to_pylist()
+
+    partial = pa.Table.from_pylist(
+        [
+            {name: value for name, value in row.items() if name != "third_stage_offset"}
+            for row in rows
+        ]
+    )
+    with pytest.raises(ValueError, match="all stage offset columns"):
+        normalize_pl_predictions(partial)
+
+    null = [dict(row) for row in rows]
+    null[0]["first_stage_offset"] = None
+    with pytest.raises(ValueError, match=r"first_stage_offset.*null"):
+        normalize_pl_predictions(
+            pa.Table.from_pylist(null),
+            {"candidate": "first_third_stage_offsets", "baseline": "shared"},
+        )
+
+    non_finite = [dict(row) for row in rows]
+    non_finite[0]["third_stage_offset"] = np.inf
+    with pytest.raises(ValueError, match=r"third_stage_offset.*finite"):
+        normalize_pl_predictions(
+            pa.Table.from_pylist(non_finite),
+            {"candidate": "first_third_stage_offsets", "baseline": "shared"},
+        )
+
+    with pytest.raises(ValueError, match="requires stage offset columns"):
+        normalize_pl_predictions(
+            _prediction_table(),
+            {"candidate": "first_stage_offset", "baseline": "shared"},
+        )
+    with pytest.raises(ValueError, match="shared score_mode requires zero"):
+        normalize_pl_predictions(
+            predictions,
+            {"candidate": "shared", "baseline": "shared"},
+        )
+    with pytest.raises(ValueError, match="requires zero third_stage_offset"):
+        normalize_pl_predictions(
+            predictions,
+            {"candidate": "first_stage_offset", "baseline": "shared"},
+        )
+    with pytest.raises(ValueError, match="invalid score_mode"):
+        normalize_pl_predictions(
+            predictions,
+            {"candidate": "unknown", "baseline": "shared"},
+        )
+    with pytest.raises(ValueError, match="invalid score_mode"):
+        normalize_pl_predictions(
+            predictions,
+            {"candidate": ["first_third_stage_offsets"], "baseline": "shared"},
+        )
 
 
 def test_normalization_rejects_incomplete_or_invalid_stage_temperature_columns() -> None:

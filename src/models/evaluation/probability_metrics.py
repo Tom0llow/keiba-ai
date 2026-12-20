@@ -12,6 +12,7 @@ import numpy.typing as npt
 from models.probability.plackett_luce import (
     MarginalProbabilities,
     RaceLayout,
+    StageScores,
     StageTemperatures,
     padded_finish_positions,
     top3_combination_log_probabilities,
@@ -97,7 +98,7 @@ class BootstrapComparison:
 
 
 def race_probability_metrics(
-    scores: npt.ArrayLike,
+    scores: npt.ArrayLike | StageScores,
     finish_positions: npt.ArrayLike,
     layout: RaceLayout,
     *,
@@ -108,7 +109,9 @@ def race_probability_metrics(
 
     Each returned one-dimensional metric is weighted equally by race when its
     caller takes the arithmetic mean. ``stage_nll`` has one row per race and
-    columns for the first, second, and third finishing stages.
+    columns for the first, second, and third finishing stages. ``scores`` may be
+    one score per horse or ``StageScores`` (ADR-056); the PL functions apply the
+    temperature to each stage's own scores.
     """
     pl_result = top3_plackett_luce(scores, finish_positions, layout, temperature=temperature)
     marginals = top3_marginal_probabilities(
