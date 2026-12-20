@@ -12,7 +12,7 @@ top-3 PLの最終モデルを学習し、成果物`pl_top3_model`として保存
 uv run python src/main.py model train-pl --config-name final --override datamart_path=<学習用datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --output <新しい出力先>
 ```
 
-- `final.yaml`は、train 2006〜2024年・valid 2025年・variant`all_columns`（36列）で、LightGBMの引数・反復数・温度の範囲は
+- `final.yaml`は、train 2006〜2024年・valid 2025年・variant`all_columns`（36列。この記録の当時。[ADR-051](../decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の後は44列）で、LightGBMの引数・反復数・温度の範囲は
   評価の`configs/pl_evaluation/measure.yaml`と同じである。
 - 再現の確認では、同じ設定に`--override valid_year=2024`を加えた。
 

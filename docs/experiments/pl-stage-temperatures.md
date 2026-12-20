@@ -7,7 +7,7 @@
 運用と同じ1つの温度と比べる。
 
 - 期間: test 2021〜2025年（trainは2006年から、validはtest年の前年）。
-- 列: どちらも同じ36列。
+- 列: どちらも同じ36列（当時の運用と同じ。ADR-051の後、`stage_temperatures` profileは44列で動く）。
 - seed: LightGBMの`seed` 0と1。
 
 2026年（Stage B）は使っていない。

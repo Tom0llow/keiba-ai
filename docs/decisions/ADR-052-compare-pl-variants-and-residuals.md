@@ -303,3 +303,4 @@ scoreとtemperatureから同じ確率を再計算し、保存値との一致を�
 | 2026-11-28 | Accepted | 公開済みPL評価からvariant比較と`pl_residual_segments_v1`の区分別残差を求める方針を決定 |
 | 2026-12-06 | Accepted | Amendment 1: 予測表の段ごとの温度の3列があれば、その温度で計算し直す（#49、[ADR-055](ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)） |
 | 2026-12-09 | Accepted | Amendment 2: 予測表の段の追加スコア2列を任意に読み、reportの`score_mode`と照合して確率と9指標を計算し直す（#84、#49、#127） |
+| 2026-12-20 | Accepted | mainをPR #119へ取り込み、両方の記録を残した（[ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)）。ADR-051の後、`model compare-pl-variants`は評価のdatamartを閉じた数値列（44列）と照合するので、2026年までの36列の評価を拒否する。44列のdatamartには符号付き着差の列があるので、その2区分はいつも利用できる。PR #119との統合のリスクと注意は、この取り込みで解消した（#83） |

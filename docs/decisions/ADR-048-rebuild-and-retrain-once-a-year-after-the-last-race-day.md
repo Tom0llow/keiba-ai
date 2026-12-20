@@ -145,3 +145,4 @@ Reason not selected: 現在の構築は失敗時にstagingを削除して何も�
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-11-21 | Accepted | GATE 1の前に人間が、年1回の全期間再構築、3成果物の同時切替、切替失敗時の購入案停止を決定した |
+| 2026-12-20 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)（人間の決定）の決定4が、決定7で初回の作り直し後のPRに予定した`configs/betting_backtest/measure.yaml`の注記の書き直しを済ませ、既定のvariantを44列の`all_columns`にした（作り直し後のPRの項目にはしない）。ADR-051の閉じた数値列の変更は、決定9の別checkoutの手順で2027年向けの作り直しとして行う（#83） |

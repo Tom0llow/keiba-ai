@@ -101,6 +101,11 @@ ADR044_RACES = pa.schema(
 # in 2025 the datamart holds it at target_outcome, in 2024 it is unattributed.
 HELD = race_id(2025, 2)
 
+# The 44-column variant that configs/betting_backtest/measure.yaml selects (ADR-051), and
+# the decoy the fixture evaluation lists before it.
+PL_VARIANT = "all_columns"
+DECOY_VARIANT = "without_added_columns"
+
 
 def _race_ids() -> list[str]:
     return [race_id(year, number) for year in YEARS for number in (1, 2, 3)]
@@ -198,7 +203,19 @@ def _write_pl_evaluation(
     path: Path, *, datamart: Path, manifest_sha256: str, ra_sha256: str
 ) -> tuple[str, str]:
     path.mkdir()
-    rows = [row for year in TEST_YEARS for row in prediction_rows(race_id(year, 1))]
+    # The configured variant (measure.yaml pl_variant) holds the probabilities the expected
+    # bets follow. A decoy variant, listed first, reverses them; the bets prove that the
+    # backtest selects the variant by its configured name, not by position.
+    rows: list[dict[str, object]] = []
+    for year in TEST_YEARS:
+        decoy = prediction_rows(race_id(year, 1), variant=DECOY_VARIANT)
+        for row, reversed_row in zip(decoy, reversed(decoy), strict=True):
+            rows.append(
+                {**row, **{key: reversed_row[key] for key in ("p_win", "p_top2", "p_top3")}}
+            )
+    rows.extend(
+        row for year in TEST_YEARS for row in prediction_rows(race_id(year, 1), variant=PL_VARIANT)
+    )
     pq.write_table(pa.Table.from_pylist(rows), path / "predictions.parquet")
     report = {
         "format": "pl_probability_evaluation",
@@ -206,7 +223,10 @@ def _write_pl_evaluation(
         "test_years": list(TEST_YEARS),
         "config": {
             "datamart_path": datamart.as_posix(),
-            "variants": [{"name": "all_columns", "excluded_columns": []}],
+            "variants": [
+                {"name": DECOY_VARIANT, "excluded_columns": ["fixture_added_column"]},
+                {"name": PL_VARIANT, "excluded_columns": []},
+            ],
         },
         "datamart": {"manifest_sha256": manifest_sha256},
         "race_subsets": {
@@ -269,9 +289,12 @@ def _joint_inputs(tmp_path: Path) -> list[str]:
     overrides = _inputs(tmp_path)
     predictions_path = tmp_path / "pl" / "predictions.parquet"
     rows = pq.read_table(predictions_path).to_pylist()
-    by_race: dict[str, list[dict[str, object]]] = {}
+    # The fixture evaluation holds two variants for the same races; derive each variant's
+    # place probabilities from its own win probabilities.
+    by_race: dict[tuple[str, str], list[dict[str, object]]] = {}
     for row in rows:
-        by_race.setdefault(cast(str, row["race_id"]), []).append(row)
+        key = (cast(str, row["variant"]), cast(str, row["race_id"]))
+        by_race.setdefault(key, []).append(row)
     for race_rows in by_race.values():
         ordered = sorted(race_rows, key=lambda row: cast(str, row["horse_id"]))
         order = top3_order_probabilities([math.log(cast(float, row["p_win"])) for row in ordered])
@@ -301,7 +324,7 @@ def _with_pl_variant_modes(
     """Update the selected fixture variant mode and return a newly pinned override list."""
     report_path = tmp_path / "pl" / "report.json"
     report = json.loads(report_path.read_text(encoding="utf-8"))
-    variant = report["config"]["variants"][0]
+    variant = next(item for item in report["config"]["variants"] if item["name"] == PL_VARIANT)
     variant["score_mode"] = score_mode
     variant["temperature_mode"] = temperature_mode
     report_path.write_text(json.dumps(report), encoding="utf-8")

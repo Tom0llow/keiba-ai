@@ -292,3 +292,4 @@ Reason not selected:
 | --- | --- | --- |
 | 2026-12-06 | Accepted | GATE 1で人間が、段ごとの温度を評価のvariantとして加え、候補を1つにしてADR-054の手順で比べることを決めた |
 | 2026-12-06 | Accepted | test 2021〜2025年のStage Aで、勝者のLog Lossは両seedで有意に改善したが、3連複のLog Lossが両seedで有意に悪化し、不合格になった。運用は変えない |
+| 2026-12-20 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)が運用の既定を44列の`all_columns`にした。決定2・3の36列は、Stage Aを行った当時の運用の列である。ADR-051の後は、`stage_temperatures` profileの基準と候補は44列になる |

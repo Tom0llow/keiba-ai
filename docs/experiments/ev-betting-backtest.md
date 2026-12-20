@@ -58,7 +58,7 @@ uv run python src/main.py model backtest-betting --config-name measure --overrid
 
 ## 入力と件数
 
-- PLの評価: `output/pl-evaluation-2016-2025-graded-final3`（test 2016〜2025、variant`all_columns`）。
+- PLの評価: `output/pl-evaluation-2016-2025-graded-final3`（test 2016〜2025、variant`all_columns`。この記録の当時の36列で、[ADR-051](../decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の後の`without_added_columns`と同じ入力。ADR-051の後の`all_columns`は44列）。
   `predictions.parquet`のSHA-256 `d73419d2…0dcb`、`report.json`のSHA-256 `2b26ad30…9611`。
 - 固定snapshot: `098ce3f4b5d7480282269218d80cef05`（PLのdatamartと同じ。ADR-042の計測の`034f3ff2…`とは異なる）。
 - 対象の平地重賞: 1,289レース（年127〜130）。予測あり1,103レース。
@@ -171,7 +171,7 @@ Issue #92として、ADR-043の方策（閾値・ケリー・予算）を変え�
 - `pl_width`: PLの確率と、幅`OddsHigh/OddsLow`の帯`[1.0, 1.5, 2.0, 3.0, 5.0]`ごとの補正。
 - `blend_width`: 合成と幅の帯の補正。
 
-合成の係数は2016〜`Y−1`の全レースの予測（`all_columns`）で、補正は2004〜`Y−1`の的中で当てはめた。方法の候補・選択の規則・
+合成の係数は2016〜`Y−1`の全レースの予測（`all_columns`。この記録の当時の36列）で、補正は2004〜`Y−1`の的中で当てはめた。方法の候補・選択の規則・
 評価期間の中での前の年だけによる選択は、GATE 1の前に人間が決めた。候補は上のB4の診断を見た後に決めたため、結果は楽観的に偏りうる。
 
 実行は上の「実行」と同じコマンド（`measure.yaml`に`estimation`を追加）で、出力は`output/ev-betting-estimates-2016-2025-r6/`。

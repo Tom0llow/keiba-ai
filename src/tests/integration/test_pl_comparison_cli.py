@@ -34,6 +34,7 @@ from tests.reference_fixtures import ROOT
 CONFIGS = ROOT / "configs/pl_comparison"
 _DISTANCE_COLUMN = "basic_conditions_and_weight__race_distance_m"
 _PRIOR_POSITION_COLUMN = "recent_performance__past_finish_lag1"
+_PRIOR_SIGNED_GAP_COLUMN = "past_racing_ability__past_signed_gap_sec_lag1"
 _LOSS_METRICS = (
     "winner_log_loss",
     "multiclass_brier",
@@ -129,9 +130,12 @@ def _change_snapshot_race_track(snapshot: dict[str, object]) -> Path:
 def _segment_feature_values(year: int, race: int, horse: int) -> dict[str, float]:
     """Return valid fixture values spanning the evaluated residual segments."""
     del year
+    # Horses 0 and 5 won last time; only horse 0 won by more than 0.25 seconds. Horses 1-4
+    # finished second through fifth within 0.1 seconds.
     return {
         _DISTANCE_COLUMN: 1200.0 if race % 4 in (0, 2) else 1600.0,
         _PRIOR_POSITION_COLUMN: float(horse % 5 + 1),
+        _PRIOR_SIGNED_GAP_COLUMN: -0.3 if horse == 0 else 0.0,
     }
 
 
@@ -317,7 +321,14 @@ def test_compare_pl_variants_publishes_a_pinned_report(tmp_path: Path) -> None:
     snapshot_path = Path(report["inputs"]["snapshot"]["snapshot_path"])
     for _table, entry in snapshot_tables.items():
         assert entry["sha256"] == file_sha256(snapshot_path / entry["file"])
-    assert report["segments"]["prior_win_margin_ge_0_3s"]["available"] is False
+    # The closed numeric columns hold the signed gap since ADR-051, so both segments that use
+    # it are available: horse 0 and horses 1-4 of each of the 30 test races.
+    win_margin = report["segments"]["prior_win_margin_ge_0_3s"]
+    assert win_margin["available"] is True
+    assert win_margin["variants"]["all_columns"]["horses"] == 30
+    close_finish = report["segments"]["prior_2to5_within_0_1s"]
+    assert close_finish["available"] is True
+    assert close_finish["variants"]["all_columns"]["horses"] == 120
     dirt_inner = report["segments"]["dirt_le1400_inner"]
     assert dirt_inner["available"] is True
     assert dirt_inner["variants"]["all_columns"]["horses"] == 16
