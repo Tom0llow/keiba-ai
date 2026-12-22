@@ -671,6 +671,7 @@ reportの`variants[]`に`score_mode`を記録し、予測表の`score`の直後�
 （[ADR-054](docs/decisions/ADR-054-select-stage-3-improvements-on-2021-2025-and-confirm-on-2026.md)）。
 段ごとの温度の比較は`stage_temperatures` profile、段の追加スコアの比較（ADR-054 Amendment 1の探索的Stage A）は
 `stage_offsets` profileで行う。seed 1は`--override lightgbm.seed=1`で指定する。
+2026年のStage B（ADR-054決定5）は`stage_offsets_stage_b` profileで行う。test年は2026年で、variantは`all_columns`と`all_columns_first_stage_offset`の2つである。手順は[段の追加スコアの比較](docs/experiments/pl-stage-offsets.md)にある。
 
 ```powershell
 uv run python src/main.py model evaluate-pl --config-name stage_temperatures --override processed_root=data/processed --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --output output/pl-stage-temperatures-2021-2025-seed0
@@ -713,6 +714,7 @@ hashと識別、設定、provenance、test年、variantごとの指標、候補�
 `score_mode`が無い既存のreportは`shared`として読む。段の追加スコアの評価は、`stage_offsets` profile
 （`configs/pl_comparison/stage_offsets.yaml`。候補`all_columns_first_stage_offset`と
 `all_columns_first_third_stage_offsets`、基準`all_columns`）で`--config-name stage_offsets`を付けて比べる。
+Stage Bは`--config-name stage_offsets_stage_b`を付け、候補`all_columns_first_stage_offset`と基準`all_columns`を比べる。
 比較の各scopeは`pooled`と`by_test_year`を持ち、空でない値では`race_count`を9指標と同じ階層に
 1回だけ記録する。各指標には`candidate_mean`、`baseline_mean`、`mean_difference`、
 `confidence_interval_lower`、`confidence_interval_upper`、`conclusion`を記録する。

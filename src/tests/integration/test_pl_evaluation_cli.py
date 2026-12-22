@@ -619,6 +619,43 @@ def test_stage_offsets_profile_compares_the_shared_score_with_two_offset_modes_o
         assert config[key] == measure[key]
 
 
+def test_stage_offsets_stage_b_profile_keeps_test_2026_and_the_selected_candidate() -> None:
+    stage_offsets = load_pl_evaluation_config(CONFIGS, config_name="stage_offsets", overrides=_BASE)
+    measure = load_pl_evaluation_config(CONFIGS, config_name="measure", overrides=_BASE)
+    config = load_pl_evaluation_config(
+        CONFIGS, config_name="stage_offsets_stage_b", overrides=_BASE
+    )
+
+    assert config["train_start_year"] == 2006
+    assert config["test_years"] == [2026]
+    expected_variants = [
+        {"name": "all_columns", "excluded_columns": []},
+        {
+            "name": "all_columns_first_stage_offset",
+            "excluded_columns": [],
+            "temperature_mode": "per_stage",
+            "score_mode": "first_stage_offset",
+        },
+    ]
+    assert config["variants"] == expected_variants
+    assert [
+        variant
+        for variant in cast(list[dict[str, object]], stage_offsets["variants"])
+        if variant["name"] in {"all_columns", "all_columns_first_stage_offset"}
+    ] == expected_variants
+    for key in (
+        "lightgbm",
+        "num_boost_round",
+        "early_stopping_rounds",
+        "temperature_bounds",
+        "probability_chunk_races",
+        "bootstrap",
+        "probability_bands",
+        "odds_bands",
+    ):
+        assert config[key] == measure[key]
+
+
 @pytest.mark.parametrize(
     ("override", "expected"),
     [

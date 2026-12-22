@@ -224,3 +224,132 @@ seed 0の候補の値は試作と同じなので、seed 0の比較は独立な�
 採否は2026年のStage B（ADR-054 Decision 5、基準は変えない）だけで決める。
 運用（最終学習・当日の予測・連勝式の順序確率・同時ケリー・市場との合成・バックテストと推定器の設定）は、
 この結果では変えない。運用への反映とStage Bは、後続のタスクで行う。
+
+## 2026年のStage B（ADR-054 決定5）
+
+状態: 未実施（2026-12-21に手順を固定）
+
+### 固定したもの
+
+2026-12-21に、2026年の結果を見る前に次を固定した。候補は`all_columns_first_stage_offset`、基準は`all_columns`であり、どちらも44列である。test年は2026年、trainは2006〜2024年、validは2025年とする。seedは0と1、評価profileと比較profileはいずれも`stage_offsets_stage_b`とする。基準はADR-054決定5のままとする。結果を見た後に、候補・基準・profileの値・seedを変えない。判定の前の確認で運用の評価との一致を戻す場合だけ、`measure.yaml`から継承する設定とコードを運用の評価に合わせる。
+
+### いつ行うか
+
+2027年向けの作り直し（[作り直しの手順](../retraining-operation.md)）で、手順6の最終学習が成功した後に行う。datamartは、その作り直しで切替に使う2006〜2026年のdatamartとする。`-r2`などで作り直したときは、その版を使う。手順6で`bin_construct_sample_cnt`を入れたときは、その設定のまま行う。`stage_offsets_stage_b`は`measure.yaml`を継承する。
+
+Stage Bの結果は2027年向けの切替を変えず、運用は`all_columns`のままとする。2006〜2025年までのdatamartには2026年のfoldがないため、2026-12-31までを対象にしたdatamart以外では行わない。作り直しを別のcheckoutで行うときは、[作り直しの手順](../retraining-operation.md)の「臨時の作り直し」と同じく、`data/processed`と`output/`に運用のcheckoutの絶対パスを指定する。
+また、`model track-report`は記録先（`--database`と`--artifact-root`。既定は作業ディレクトリの`output/mlflow`の下）を作業ディレクトリの`output/`の下に限るので、別のcheckoutで作り直すときも、運用のcheckoutを作業ディレクトリにして、コマンドのとおりに行う。
+
+Stage Bを行った後に作り直しをやり直したとき（手順書の、mainの取り込みによる手順2からの作り直しや、`-r2`のやり直し）は、切替に使う版のdatamartでStage Bをもう一度行う。判定の前の確認が一致せず、運用の評価との一致を戻してやり直すときも同じである。どちらも、4つの出力名の末尾に`-r2`のような版の番号を付ける（例: `output/pl-stage-offsets-2026-seed0-r2`）。判定に使うのは、切替に使うdatamartと判定の前の確認で一致した最後のStage Bだけである。前の版の結果は結果の表の下に記録するが、判定には使わない。
+
+### コマンド
+
+PowerShellでseed 0とseed 1をそれぞれ評価、比較、記録する。比較に渡すSHA-256は、`(Get-FileHash <ファイル> -Algorithm SHA256).Hash.ToLower()`で得る。
+
+```powershell
+uv run python src/main.py model evaluate-pl `
+  --config-name stage_offsets_stage_b `
+  --override processed_root=data/processed `
+  --override datamart_path=output/reference-datamart-2006-2026 `
+  --override datamart_manifest_sha256=<datamartのmanifest SHA-256> `
+  --output output/pl-stage-offsets-2026-seed0
+
+uv run python src/main.py model evaluate-pl `
+  --config-name stage_offsets_stage_b `
+  --override processed_root=data/processed `
+  --override datamart_path=output/reference-datamart-2006-2026 `
+  --override datamart_manifest_sha256=<datamartのmanifest SHA-256> `
+  --override lightgbm.seed=1 `
+  --output output/pl-stage-offsets-2026-seed1
+```
+
+2つの評価が終わったら、比較の前に、次の「判定の前の確認」を行う。
+
+```powershell
+uv run python src/main.py model compare-pl-variants `
+  --config-name stage_offsets_stage_b `
+  --override evaluation_path=output/pl-stage-offsets-2026-seed0 `
+  --override pl_report_sha256=<seed 0のreport.jsonのSHA-256> `
+  --override pl_predictions_sha256=<seed 0のpredictions.parquetのSHA-256> `
+  --override processed_root=data/processed `
+  --output output/pl-stage-offsets-2026-comparison-seed0
+
+uv run python src/main.py model compare-pl-variants `
+  --config-name stage_offsets_stage_b `
+  --override evaluation_path=output/pl-stage-offsets-2026-seed1 `
+  --override pl_report_sha256=<seed 1のreport.jsonのSHA-256> `
+  --override pl_predictions_sha256=<seed 1のpredictions.parquetのSHA-256> `
+  --override processed_root=data/processed `
+  --output output/pl-stage-offsets-2026-comparison-seed1
+
+uv run python src/main.py model track-report --report-dir output/pl-stage-offsets-2026-seed0
+uv run python src/main.py model track-report --report-dir output/pl-stage-offsets-2026-seed1
+```
+
+### 判定の前の確認
+
+seed 0のStage Bの`all_columns`の2026年のfold（`folds[]`の`test_year`が2026の要素の`variants.all_columns`）について、`best_iteration`・`temperature.temperature`・`all_test_races.calibrated.winner_log_loss`が、手順3の運用の評価（`output/pl-evaluation-2016-2026`。やり直したときはその版）の同じfoldの`all_columns`と一致することを確かめる。一致しなければ、判定の前に原因を調べる。これはADR-054 Amendment 1の再現の確認と同じ考え方である。
+
+確認には評価の`report.json`の`all_columns`の値だけを読み、比較と候補の値は見ない。seed 0の確認は次のPowerShellで行い、`match: True`になることを確かめる（作り直しで`-r2`などの版を使ったときは、運用の評価のパスをその版にする）。
+
+```powershell
+$f = { param($p) ((Get-Content "$p/report.json" -Raw -Encoding utf8 | ConvertFrom-Json).folds | Where-Object test_year -eq 2026).variants.all_columns }
+$b = & $f output/pl-stage-offsets-2026-seed0
+$o = & $f output/pl-evaluation-2016-2026
+foreach ($v in $b, $o) { '{0} {1} {2}' -f $v.best_iteration, $v.temperature.temperature, $v.all_test_races.calibrated.winner_log_loss }
+'match: {0}' -f (($b.best_iteration -eq $o.best_iteration) -and ($b.temperature.temperature -eq $o.temperature.temperature) -and ($b.all_test_races.calibrated.winner_log_loss -eq $o.all_test_races.calibrated.winner_log_loss))
+```
+
+一致しないときに直してよいのは、運用の評価との一致を戻すことだけである（`measure.yaml`から継承する`lightgbm`の設定、たとえば手順6で入れた`bin_construct_sample_cnt`や、手順3と同じコード）。候補、variantの定義、`stage_offsets_stage_b`の値、seedは変えない。直したら、評価からやり直す。
+
+### 値の読み方
+
+比較の`report.json`から、候補の9指標の差と区間を出す。
+
+```powershell
+$c = (Get-Content output/pl-stage-offsets-2026-comparison-seed0/report.json -Raw -Encoding utf8 | ConvertFrom-Json).comparisons |
+  Where-Object candidate -eq 'all_columns_first_stage_offset'
+"{0} vs {1}, races {2}" -f $c.candidate, $c.baseline, $c.all_test_races.pooled.race_count
+$c.all_test_races.pooled.PSObject.Properties | Where-Object Name -ne 'race_count' | ForEach-Object {
+  '{0,-18} {1,9:+0.00000;-0.00000} [{2:+0.00000;-0.00000}, {3:+0.00000;-0.00000}] {4}' -f $_.Name,
+    $_.Value.mean_difference, $_.Value.confidence_interval_lower, $_.Value.confidence_interval_upper, $_.Value.conclusion
+}
+'winner_log_loss mean_difference < 0: {0} ({1})' -f ($c.all_test_races.pooled.winner_log_loss.mean_difference -lt 0), $c.all_test_races.pooled.winner_log_loss.mean_difference
+```
+
+seed 1は、入力の`seed0`を`seed1`に置き換えて同じように読む。
+
+### 判定
+
+合格は、seed 0と1のどちらでも次の両方を満たすことである。
+
+- `winner_log_loss`の`mean_difference`が0未満である。
+- 9指標（`winner_log_loss`・`multiclass_brier`・`exacta_log_loss`・`quinella_log_loss`・`trifecta_log_loss`・`trio_log_loss`・`stage1_nll`・`stage2_nll`・`stage3_nll`）のどれも`confidence_interval_lower`が0を超えない。`conclusion`が`baseline_better`でないことでも確認する。
+
+判定には`report.json`の値そのものを使う。表示は小数5桁に丸めるので、勝者のLog Lossの差の符号は最後の行（`winner_log_loss mean_difference < 0`）で、下限は`conclusion`で確かめる。
+
+平地重賞の部分集合（`jra_flat_graded_stakes_v1`）と市場との差は記録するが、判定には使わない。
+
+### 判定の後
+
+- 合格した場合は、Issue #129の運用への反映を別のタスクで始める。対象は最終学習と成果物、当日の予測、バックテストと推定器の設定、連勝式の順序確率、同時ケリー、市場との合成、年の途中の切替である。ADR-048の例外はそのタスクのADRで決める。2027年向けの切替は`all_columns`のまま行う。
+- 不合格の場合は、運用を変えない。結果を記録する。
+- どちらの場合も、結果はこの節の表とADR-056のDecision Historyに記録し、作り直しの後のPRに含める。#129と#57に結果を書く。
+
+### 結果
+
+| 指標 | seed 0の差 [95%区間] | seed 1の差 [95%区間] |
+| --- | --- | --- |
+| 勝者のLog Loss | 未実施 | 未実施 |
+| 多クラスBrier | 未実施 | 未実施 |
+| 馬単のLog Loss | 未実施 | 未実施 |
+| 馬連のLog Loss | 未実施 | 未実施 |
+| 3連単のLog Loss | 未実施 | 未実施 |
+| 3連複のLog Loss | 未実施 | 未実施 |
+| 1着の段のNLL | 未実施 | 未実施 |
+| 2着の段のNLL | 未実施 | 未実施 |
+| 3着の段のNLL | 未実施 | 未実施 |
+
+| 判定 | 結果 |
+| --- | --- |
+| Stage B | 未実施 |
