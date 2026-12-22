@@ -263,7 +263,7 @@ uv run python src/main.py model evaluate-pl `
   --output output/pl-stage-offsets-2026-seed1
 ```
 
-2つの評価が終わったら、比較の前に、次の「判定の前の確認」を行う。
+2つの評価が終わったら、比較の前に、下の「判定の前の確認」を行う。`match: True`を確かめてから、次の比較と記録を行う。
 
 ```powershell
 uv run python src/main.py model compare-pl-variants `
@@ -290,14 +290,14 @@ uv run python src/main.py model track-report --report-dir output/pl-stage-offset
 
 seed 0のStage Bの`all_columns`の2026年のfold（`folds[]`の`test_year`が2026の要素の`variants.all_columns`）について、`best_iteration`・`temperature.temperature`・`all_test_races.calibrated.winner_log_loss`が、手順3の運用の評価（`output/pl-evaluation-2016-2026`。やり直したときはその版）の同じfoldの`all_columns`と一致することを確かめる。一致しなければ、判定の前に原因を調べる。これはADR-054 Amendment 1の再現の確認と同じ考え方である。
 
-確認には評価の`report.json`の`all_columns`の値だけを読み、比較と候補の値は見ない。seed 0の確認は次のPowerShellで行い、`match: True`になることを確かめる（作り直しで`-r2`などの版を使ったときは、運用の評価のパスをその版にする）。
+確認には評価の`report.json`の`all_columns`の値だけを読み、比較と候補の値は見ない。このPowerShellと「値の読み方」のPowerShellは、運用のcheckoutを作業ディレクトリにして実行する（パスは運用のcheckoutの`output/`からの相対パスである）。seed 0の確認は次のPowerShellで行い、`match: True`になることを確かめる。`report.json`を読めないときや2026年のfoldがないときは、`match: False`になる。作り直しやStage Bのやり直しで`-r2`などの版を使ったときは、運用の評価とStage Bの評価のパスを、判定に使う版にする。
 
 ```powershell
 $f = { param($p) ((Get-Content "$p/report.json" -Raw -Encoding utf8 | ConvertFrom-Json).folds | Where-Object test_year -eq 2026).variants.all_columns }
 $b = & $f output/pl-stage-offsets-2026-seed0
 $o = & $f output/pl-evaluation-2016-2026
 foreach ($v in $b, $o) { '{0} {1} {2}' -f $v.best_iteration, $v.temperature.temperature, $v.all_test_races.calibrated.winner_log_loss }
-'match: {0}' -f (($b.best_iteration -eq $o.best_iteration) -and ($b.temperature.temperature -eq $o.temperature.temperature) -and ($b.all_test_races.calibrated.winner_log_loss -eq $o.all_test_races.calibrated.winner_log_loss))
+'match: {0}' -f (($null -ne $b.best_iteration) -and ($null -ne $o.best_iteration) -and ($b.best_iteration -eq $o.best_iteration) -and ($b.temperature.temperature -eq $o.temperature.temperature) -and ($b.all_test_races.calibrated.winner_log_loss -eq $o.all_test_races.calibrated.winner_log_loss))
 ```
 
 一致しないときに直してよいのは、運用の評価との一致を戻すことだけである（`measure.yaml`から継承する`lightgbm`の設定、たとえば手順6で入れた`bin_construct_sample_cnt`や、手順3と同じコード）。候補、variantの定義、`stage_offsets_stage_b`の値、seedは変えない。直したら、評価からやり直す。
@@ -314,10 +314,11 @@ $c.all_test_races.pooled.PSObject.Properties | Where-Object Name -ne 'race_count
   '{0,-18} {1,9:+0.00000;-0.00000} [{2:+0.00000;-0.00000}, {3:+0.00000;-0.00000}] {4}' -f $_.Name,
     $_.Value.mean_difference, $_.Value.confidence_interval_lower, $_.Value.confidence_interval_upper, $_.Value.conclusion
 }
-'winner_log_loss mean_difference < 0: {0} ({1})' -f ($c.all_test_races.pooled.winner_log_loss.mean_difference -lt 0), $c.all_test_races.pooled.winner_log_loss.mean_difference
+$d = $c.all_test_races.pooled.winner_log_loss.mean_difference
+'winner_log_loss mean_difference < 0: {0} ({1})' -f (($null -ne $d) -and ($d -lt 0)), $d
 ```
 
-seed 1は、入力の`seed0`を`seed1`に置き換えて同じように読む。
+seed 1は、入力の`seed0`を`seed1`に置き換えて同じように読む。Stage Bをやり直したときは、判定に使う版（`-r2`など）の比較を読む。最後の行が`False ()`のように差の値を出さないときは、`report.json`を読めていないので、判定しない。
 
 ### 判定
 
