@@ -132,6 +132,14 @@ uv run python src/main.py model train-pl `
 (Get-FileHash output/pl-final-model-2006-2026/manifest.json -Algorithm SHA256).Hash.ToLower()
 ```
 
+## 段階3の候補の確認（Stage B）
+
+2027年向けの作り直しでは、手順6が成功した後に、ADR-054のStage B（ADR-056の2出力`first_stage_offset`、Issue #129）を`stage_offsets_stage_b` profileで行う。手順、コマンド、判定は[段の追加スコアの比較](experiments/pl-stage-offsets.md)の「2026年のStage B」に従う。
+
+所要時間の目安は、1 fold × 2 variant × 2 seedの評価と2回の比較で、合わせて十数分である。探索的Stage Aの実測では、1 variant × 1 foldは`all_columns`が37〜70秒、2出力が55〜96秒、比較は約70秒からであった。
+
+Stage Bの結果は切替を変えない。切替と並べて行う必要はなく、切替の前の確認や切替を待たせない。結果の記録は作り直しの後のPRに含める。
+
 ## 切替の前の確認
 
 前日の夜に切り替える前に、次を確かめる。

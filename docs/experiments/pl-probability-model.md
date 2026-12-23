@@ -41,6 +41,8 @@ uv run python src/main.py model evaluate-pl --config-name measure --override pro
   test_yearsを2021〜2025にして、`all_columns`（`shared`・`single`）、`all_columns_first_stage_offset`、
   `all_columns_first_third_stage_offsets`（どちらも`per_stage`）の3 variantを持つ。
   結果は[段の追加スコアの比較](pl-stage-offsets.md)にある。
+- 2026年のStage Bには`stage_offsets_stage_b.yaml`を使う。`stage_offsets.yaml`を継承し、test_yearsを2026にして、
+  `all_columns`と`all_columns_first_stage_offset`の2 variantに絞る。結果は[段の追加スコアの比較](pl-stage-offsets.md)に記録する。
 - `--output`は存在しない新しいパスで、親が存在することを要求する。進捗はstderrに
   `phase=fold variant=<name> test_year=<YYYY> best_iteration=<n> temperature=<T> fold_seconds=<s> seconds=<s>`の形で出る。
   `fold_seconds`はそのvariant×foldの学習・校正・採点の時間、`seconds`はどの行でもコマンドの開始からの経過時間である。

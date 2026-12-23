@@ -572,6 +572,27 @@ def test_stage_offsets_profile_compares_each_offset_mode_against_the_shared_scor
     assert config["bootstrap"] == compare["bootstrap"]
 
 
+def test_stage_offsets_stage_b_profile_compares_only_the_selected_candidate() -> None:
+    overrides = (
+        "evaluation_path=evaluation",
+        "pl_report_sha256=" + "a" * 64,
+        "pl_predictions_sha256=" + "b" * 64,
+        "processed_root=processed",
+    )
+    compare = load_pl_comparison_config(
+        CONFIGS,
+        overrides=(*overrides, "comparisons=[{candidate:candidate,baseline:baseline}]"),
+    )
+    config = load_pl_comparison_config(
+        CONFIGS, config_name="stage_offsets_stage_b", overrides=overrides
+    )
+
+    assert config["comparisons"] == [
+        {"candidate": "all_columns_first_stage_offset", "baseline": "all_columns"}
+    ]
+    assert config["bootstrap"] == compare["bootstrap"]
+
+
 def test_compare_pl_variants_rejects_empty_comparisons_before_reading_inputs(
     tmp_path: Path,
 ) -> None:

@@ -1,0 +1,16 @@
+defaults:
+  - stage_offsets
+  - _self_
+# Stage B of ADR-054 (decision 5) for ADR-056, fixed on 2026-12-21 before any 2026 result was seen:
+# the stage_offsets profile narrowed to test year 2026 and to the baseline and the candidate selected by the
+# exploratory Stage A (the two-output first_stage_offset with per-stage temperatures). Run it in the
+# rebuild for 2027 after the final training step, with lightgbm.seed 0 and 1, and change nothing after
+# seeing the results. Pass processed_root, datamart_path and datamart_manifest_sha256 with --override.
+test_years: [2026]
+variants:
+  - name: all_columns
+    excluded_columns: []
+  - name: all_columns_first_stage_offset
+    excluded_columns: []
+    temperature_mode: per_stage
+    score_mode: first_stage_offset

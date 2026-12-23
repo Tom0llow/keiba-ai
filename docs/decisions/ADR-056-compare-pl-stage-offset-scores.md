@@ -378,7 +378,8 @@ Issue #84の「妥協」案である1着の段の追加スコアは、同じ効�
 
 ## Follow-up Actions
 
-- [ ] 探索的Stage Aに合格した2出力（`first_stage_offset`）について、運用への変更（最終学習、当日の予測、連勝式の順序確率、同時ケリー、市場との合成）と2026年のStage BをIssueにする。
+- [x] 探索的Stage Aに合格した2出力（`first_stage_offset`）について、運用への変更（最終学習、当日の予測、連勝式の順序確率、同時ケリー、市場との合成）と2026年のStage BをIssue #129として起票した（2026-12-20）。
+- [ ] 2026年のStage Bを2027年向けの作り直しで行い、結果を記録する（#129、[実験の記録](../experiments/pl-stage-offsets.md)の「2026年のStage B」）。
 - [ ] #127をどう扱うかを人間が決める。今回の候補では、#49で残った3連複と3着以内の悪化はなくなった。
 
 ---
@@ -390,3 +391,4 @@ Issue #84の「妥協」案である1着の段の追加スコアは、同じ効�
 | 2026-12-09 | Accepted | D1〜D4・D6として、PLの段ごとの追加スコアを評価variantで比較する契約、候補、実験設定、探索的Stage Aの前提を決定 |
 | 2026-12-20 | Accepted | 実データのtest 2021〜2025年（seed 0と1）で探索的Stage Aを行い、2つの候補とも合格した。ADR-054 Decision 4により2出力`first_stage_offset`を選んだ。採否は2026年のStage Bで決め、運用は変えない |
 | 2026-12-20 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)が運用の既定を44列の`all_columns`にした。基準と候補の36列は、Stage Aを行った当時の運用の列である。人間は、2026年のStage Bを`stage_offsets` profileの44列（基準`all_columns`と`first_stage_offset`）で行うと決めた（ADR-051の決定8）。リスクの「PR #119との切替順序」は、この合わせ込みで解消する |
+| 2026-12-21 | Accepted | 人間が#129を分割した。2026年のStage Bの設定（`stage_offsets_stage_b`: test 2026、`all_columns`と`all_columns_first_stage_offset`、seed 0と1）と手順を、2026年のデータの前に固定した。運用への反映は、Stage Bに合格した後の別のタスクで行い、年の途中に切り替える（ADR-048の例外はそのタスクのADRで決める）。リスクの「運用への反映の遅延」は、Stage Bの準備を年末の前に終え、運用への反映を年の途中の切替にすることで置き換わる（年の途中の切替はそのタスクのADRで決める） |

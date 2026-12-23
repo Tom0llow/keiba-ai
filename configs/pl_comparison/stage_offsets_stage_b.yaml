@@ -1,0 +1,8 @@
+defaults:
+  - compare
+  - _self_
+# Stage B of ADR-054 (decision 5) for ADR-056: the selected candidate against the shared-score baseline in a
+# stage_offsets_stage_b evaluation. Pass the evaluation and its hashes with --override.
+comparisons:
+  - candidate: all_columns_first_stage_offset
+    baseline: all_columns

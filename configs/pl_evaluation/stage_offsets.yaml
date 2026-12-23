@@ -4,8 +4,9 @@ defaults:
 # Exploratory Stage A (ADR-054 Amendment 1, ADR-056): train from 2006, test 2021-2025, the shared
 # score with one temperature versus two stage-offset score modes with per-stage temperatures on the
 # 44 closed numeric columns of all_columns, the operational default after ADR-051. The Stage A
-# records predate ADR-051 and used 36 columns; the 2026 Stage B runs on these 44 columns (ADR-051
-# decision 8). Run with lightgbm.seed 0 and 1.
+# records predate ADR-051 and used 36 columns; the 2026 Stage B runs on these 44 columns through
+# stage_offsets_stage_b.yaml, which keeps only test year 2026 and the selected candidate (ADR-051 decision 8).
+# Run with lightgbm.seed 0 and 1.
 # Pass processed_root, datamart_path and datamart_manifest_sha256 with --override.
 test_years: [2021, 2022, 2023, 2024, 2025]
 variants:
