@@ -231,16 +231,31 @@ seed 0の候補の値は試作と同じなので、seed 0の比較は独立な�
 
 ### 固定したもの
 
-2026-12-21に、2026年の結果を見る前に次を固定した。候補は`all_columns_first_stage_offset`、基準は`all_columns`であり、どちらも44列である。test年は2026年、trainは2006〜2024年、validは2025年とする。seedは0と1、評価profileと比較profileはいずれも`stage_offsets_stage_b`とする。基準はADR-054決定5のままとする。結果を見た後に、候補・基準・profileの値・seedを変えない。判定の前の確認で運用の評価との一致を戻す場合だけ、`measure.yaml`から継承する設定とコードを運用の評価に合わせる。
+2026-12-21に、2026年の結果を見る前に次を固定した。候補は`all_columns_first_stage_offset`、基準は`all_columns`であり、どちらも44列である。test年は2026年、trainは2006〜2024年、validは2025年とする。seedは0と1、評価profileと比較profileはいずれも`stage_offsets_stage_b`とする。基準はADR-054決定5のままとする。結果を見た後に、候補・基準・profileの値・seed・比較の設定（`bootstrap`）と、候補に固有のコード（段の追加スコアと段ごとの温度）を変えない。判定の前の確認で運用の評価との一致を戻す場合だけ、`measure.yaml`から継承する設定とコードを運用の評価に合わせる。
 
 ### いつ行うか
 
 2027年向けの作り直し（[作り直しの手順](../retraining-operation.md)）で、手順6の最終学習が成功した後に行う。datamartは、その作り直しで切替に使う2006〜2026年のdatamartとする。`-r2`などで作り直したときは、その版を使う。手順6で`bin_construct_sample_cnt`を入れたときは、その設定のまま行う。`stage_offsets_stage_b`は`measure.yaml`を継承する。
 
 Stage Bの結果は2027年向けの切替を変えず、運用は`all_columns`のままとする。2006〜2025年までのdatamartには2026年のfoldがないため、2026-12-31までを対象にしたdatamart以外では行わない。作り直しを別のcheckoutで行うときは、[作り直しの手順](../retraining-operation.md)の「臨時の作り直し」と同じく、`data/processed`と`output/`に運用のcheckoutの絶対パスを指定する。
-また、`model track-report`は記録先（`--database`と`--artifact-root`。既定は作業ディレクトリの`output/mlflow`の下）を作業ディレクトリの`output/`の下に限るので、別のcheckoutで作り直すときも、運用のcheckoutを作業ディレクトリにして、コマンドのとおりに行う。
+そのとき、`model evaluate-pl`と`model compare-pl-variants`は、手順3〜6と同じcheckoutと環境で、絶対パスを使って行う。`model track-report`は記録先（`--database`と`--artifact-root`。既定は作業ディレクトリの`output/mlflow`の下）を作業ディレクトリの`output/`の下に限るので、`track-report`と、この節のPowerShellだけは、運用のcheckoutを作業ディレクトリにして、コマンドのとおりに行う。
 
 Stage Bを行った後に作り直しをやり直したとき（手順書の、mainの取り込みによる手順2からの作り直しや、`-r2`のやり直し）は、切替に使う版のdatamartでStage Bをもう一度行う。判定の前の確認が一致せず、運用の評価との一致を戻してやり直すときも同じである。どちらも、4つの出力名の末尾に`-r2`のような版の番号を付ける（例: `output/pl-stage-offsets-2026-seed0-r2`）。判定に使うのは、切替に使うdatamartと判定の前の確認で一致した最後のStage Bだけである。前の版の結果は結果の表の下に記録するが、判定には使わない。
+
+前の版で比較まで行っていたときは、2026年の結果を見た後のやり直しになる。やり直しで変えてよいのは、作り直しに必要な変更と、判定の前の確認で運用の評価との一致を戻す変更だけである。候補に固有のコードと比較の設定は変えない。判定の前に、運用のcheckoutで次のPowerShellを実行し、前の版と後の版の4つの`report.json`で、`src/models/`の下のコードのSHA-256（`provenance.source_files`）と、datamart・パス・入力のハッシュのほかの設定（`config`。variantの定義、test年、比較の組、`bootstrap`、`lightgbm`など）が同じこと（4行とも`True`）を確かめる。前の版が`-r2`で後の版が`-r3`のときは、1つ目のパスの末尾に`-r2`を足し、2つ目のパスの`-r2`を`-r3`にする。どれかが`False`のとき、または版によって判定が変わるときは、違いと両方の結果を記録し、判定をせずに人に上げる。手順6で`bin_construct_sample_cnt`を入れたときのように、作り直しに必要な変更でも`False`になることがある。そのときも、違いを記録して人に上げる。
+
+```powershell
+$s = { param($p) $j = Get-Content "$p/report.json" -Raw -Encoding utf8 | ConvertFrom-Json; if ($null -eq $j) { return '' }
+  $m = $j.provenance.source_files.PSObject.Properties | Where-Object Name -like 'src/models/*' | ForEach-Object { '{0}={1}' -f $_.Name, $_.Value }
+  $c = $j.config.PSObject.Properties | Where-Object Name -notin 'datamart_path', 'datamart_manifest_sha256', 'processed_root', 'pl_report_sha256', 'pl_predictions_sha256' |
+    ForEach-Object { '{0}={1}' -f $_.Name, (ConvertTo-Json -InputObject $_.Value -Depth 10 -Compress) }
+  (@($m) + @($c)) -join ';' }
+foreach ($n in 'seed0', 'seed1', 'comparison-seed0', 'comparison-seed1') {
+  $x = & $s "output/pl-stage-offsets-2026-$n"
+  $y = & $s "output/pl-stage-offsets-2026-$n-r2"
+  'same {0}: {1}' -f $n, (($x -ne '') -and ($x -eq $y))
+}
+```
 
 ### コマンド
 
@@ -290,14 +305,30 @@ uv run python src/main.py model track-report --report-dir output/pl-stage-offset
 
 seed 0のStage Bの`all_columns`の2026年のfold（`folds[]`の`test_year`が2026の要素の`variants.all_columns`）について、`best_iteration`・`temperature.temperature`・`all_test_races.calibrated.winner_log_loss`が、手順3の運用の評価（`output/pl-evaluation-2016-2026`。やり直したときはその版）の同じfoldの`all_columns`と一致することを確かめる。一致しなければ、判定の前に原因を調べる。これはADR-054 Amendment 1の再現の確認と同じ考え方である。
 
-確認には評価の`report.json`の`all_columns`の値だけを読み、比較と候補の値は見ない。このPowerShellと「値の読み方」のPowerShellは、運用のcheckoutを作業ディレクトリにして実行する（パスは運用のcheckoutの`output/`からの相対パスである）。seed 0の確認は次のPowerShellで行い、`match: True`になることを確かめる。`report.json`を読めないときや2026年のfoldがないときは、`match: False`になる。作り直しやStage Bのやり直しで`-r2`などの版を使ったときは、運用の評価とStage Bの評価のパスを、判定に使う版にする。
+確認には評価の`report.json`の設定・datamartのmanifest・`all_columns`の値だけを読み、比較と候補の値は見ない。このPowerShellと「値の読み方」のPowerShellは、運用のcheckoutを作業ディレクトリにして実行する（パスは運用のcheckoutの`output/`からの相対パスである）。確認は次のPowerShellで行い、`match: True`になることを確かめる。`match: True`になるのは、次のすべてを満たすときである。seed 0の`all_columns`の値が運用の評価と一致する。Stage Bの2つの評価のseedがそれぞれ0と1で、ほかの設定は同じである。Stage Bの評価のtest年が2026年だけで、variantが固定した2つ（基準の`all_columns`と、`first_stage_offset`・`per_stage`の候補。どちらも除く列はない）である。運用の評価のtest年が2026年のほかの年も含む。3つの評価のdatamartのmanifestが同じである。`report.json`を読めないときや2026年のfoldがないときは、`match: False`になる。作り直しやStage Bのやり直しで`-r2`などの版を使ったときは、運用の評価とStage Bの評価のパスを、判定に使う版にする。
 
 ```powershell
-$f = { param($p) ((Get-Content "$p/report.json" -Raw -Encoding utf8 | ConvertFrom-Json).folds | Where-Object test_year -eq 2026).variants.all_columns }
-$b = & $f output/pl-stage-offsets-2026-seed0
-$o = & $f output/pl-evaluation-2016-2026
+$r = { param($p) Get-Content "$p/report.json" -Raw -Encoding utf8 | ConvertFrom-Json }
+$f = { param($j) ($j.folds | Where-Object test_year -eq 2026).variants.all_columns }
+$d = { param($j) ($j.variants | ForEach-Object { '{0}:{1}:{2}:{3}' -f $_.name, $_.score_mode, $_.temperature_mode, ($_.excluded_columns -join '+') }) -join ',' }
+$k = { param($j) if ($null -eq $j) { return '' }; $c = $j.config | ConvertTo-Json -Depth 10 | ConvertFrom-Json; $c.lightgbm.seed = $null; $c | ConvertTo-Json -Depth 10 -Compress }
+$jb = & $r output/pl-stage-offsets-2026-seed0
+$j1 = & $r output/pl-stage-offsets-2026-seed1
+$jo = & $r output/pl-evaluation-2016-2026
+foreach ($j in $jb, $j1, $jo) { 'seed {0}, test years {1}, datamart {2}' -f $j.config.lightgbm.seed, ($j.test_years -join ','), $j.datamart.manifest_sha256 }
+'variants: {0}' -f (& $d $jb)
+$b = & $f $jb
+$o = & $f $jo
 foreach ($v in $b, $o) { '{0} {1} {2}' -f $v.best_iteration, $v.temperature.temperature, $v.all_test_races.calibrated.winner_log_loss }
-'match: {0}' -f (($null -ne $b.best_iteration) -and ($null -ne $o.best_iteration) -and ($b.best_iteration -eq $o.best_iteration) -and ($b.temperature.temperature -eq $o.temperature.temperature) -and ($b.all_test_races.calibrated.winner_log_loss -eq $o.all_test_races.calibrated.winner_log_loss))
+$ok = ($null -ne $b.best_iteration) -and ($null -ne $o.best_iteration) -and ($null -ne (& $f $j1).best_iteration) -and
+  ($b.best_iteration -eq $o.best_iteration) -and ($b.temperature.temperature -eq $o.temperature.temperature) -and
+  ($b.all_test_races.calibrated.winner_log_loss -eq $o.all_test_races.calibrated.winner_log_loss) -and
+  ($jb.config.lightgbm.seed -eq 0) -and ($j1.config.lightgbm.seed -eq 1) -and ($null -ne $jo.datamart.manifest_sha256) -and
+  ($jb.datamart.manifest_sha256 -eq $jo.datamart.manifest_sha256) -and ($j1.datamart.manifest_sha256 -eq $jo.datamart.manifest_sha256) -and
+  (($jb.test_years -join ',') -eq '2026') -and (@($jo.test_years).Count -gt 1) -and
+  ((& $d $jb) -eq 'all_columns:shared:single:,all_columns_first_stage_offset:first_stage_offset:per_stage:') -and
+  ((& $k $jb) -ne '') -and ((& $k $jb) -eq (& $k $j1))
+'match: {0}' -f $ok
 ```
 
 一致しないときに直してよいのは、運用の評価との一致を戻すことだけである（`measure.yaml`から継承する`lightgbm`の設定、たとえば手順6で入れた`bin_construct_sample_cnt`や、手順3と同じコード）。候補、variantの定義、`stage_offsets_stage_b`の値、seedは変えない。直したら、評価からやり直す。
@@ -307,18 +338,20 @@ foreach ($v in $b, $o) { '{0} {1} {2}' -f $v.best_iteration, $v.temperature.temp
 比較の`report.json`から、候補の9指標の差と区間を出す。
 
 ```powershell
-$c = (Get-Content output/pl-stage-offsets-2026-comparison-seed0/report.json -Raw -Encoding utf8 | ConvertFrom-Json).comparisons |
-  Where-Object candidate -eq 'all_columns_first_stage_offset'
+$j = Get-Content output/pl-stage-offsets-2026-comparison-seed0/report.json -Raw -Encoding utf8 | ConvertFrom-Json
+$c = $j.comparisons | Where-Object candidate -eq 'all_columns_first_stage_offset'
+'evaluation {0}, datamart {1}, test years {2}' -f $j.inputs.evaluation.path, $j.inputs.datamart.manifest_sha256, ($j.test_years -join ',')
 "{0} vs {1}, races {2}" -f $c.candidate, $c.baseline, $c.all_test_races.pooled.race_count
 $c.all_test_races.pooled.PSObject.Properties | Where-Object Name -ne 'race_count' | ForEach-Object {
   '{0,-18} {1,9:+0.00000;-0.00000} [{2:+0.00000;-0.00000}, {3:+0.00000;-0.00000}] {4}' -f $_.Name,
     $_.Value.mean_difference, $_.Value.confidence_interval_lower, $_.Value.confidence_interval_upper, $_.Value.conclusion
 }
 $d = $c.all_test_races.pooled.winner_log_loss.mean_difference
-'winner_log_loss mean_difference < 0: {0} ({1})' -f (($null -ne $d) -and ($d -lt 0)), $d
+$ok = ($null -ne $d) -and (($j.test_years -join ',') -eq '2026') -and (@($j.comparisons).Count -eq 1) -and ($c.baseline -eq 'all_columns') -and ($d -lt 0)
+'winner_log_loss mean_difference < 0: {0} ({1})' -f $ok, $d
 ```
 
-seed 1は、入力の`seed0`を`seed1`に置き換えて同じように読む。Stage Bをやり直したときは、判定に使う版（`-r2`など）の比較を読む。最後の行が`False ()`のように差の値を出さないときは、`report.json`を読めていないので、判定しない。
+seed 1は、入力の`seed0`を`seed1`に置き換えて同じように読む。Stage Bをやり直したときは、判定に使う版（`-r2`など）の比較を読む。最後の行が`False ()`のように差の値を出さないときは、`report.json`を読めていないので、判定しない。1行目の評価のパスが判定に使う版のそのseedのStage Bの評価であることと、datamartのmanifestが判定の前の確認で出したものと同じことを確かめる。test年が2026だけでないときや、比較の組が1つでないとき、基準が`all_columns`でないときも、最後の行は`False`になる。
 
 ### 判定
 
