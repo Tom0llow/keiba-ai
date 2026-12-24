@@ -23,6 +23,10 @@ uv run python src/main.py model evaluate-pl --config-name stage_temperatures --o
 uv run python src/main.py model compare-pl-variants --config-name stage_temperatures --override evaluation_path=output/pl-stage-temperatures-2021-2025-seed0 --override pl_report_sha256=<report.jsonのSHA-256> --override pl_predictions_sha256=<predictions.parquetのSHA-256> --override processed_root=data/processed --output output/pl-stage-temperatures-comparison-seed0
 ```
 
+上のコマンドは、36列の学習用datamartを使う。[ADR-051](../decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の後のコードはこのdatamartを拒否するので、
+再現するときは、ADR-051の前のコミット`d950cab`の別のcheckoutで行い、`processed_root`・`datamart_path`・`evaluation_path`・`--output`を絶対パスにする（入力は運用のcheckoutのもの、`--output`はまだ使っていない名前）。2026-12-23に、test 2021年・seed 0の評価をこの方法でやり直し、
+記録した出力のその年の値と予測が完全に一致することを確かめた。
+
 seed 1の比較も同じ形で行った。評価は`stage_temperatures` profileを加える前に実行した。
 そのため、同じ値（`measure`に、test_years・variants・`lightgbm.seed`を`--override`で指定したもの）で行った。
 reportの`config`はprofileと同じ値を記録している。

@@ -41,6 +41,8 @@ uv run python src/main.py model train-pl --config-name final --override datamart
 
 ## 運用のモデル（valid 2025年）
 
+この節のモデル（`output/pl-final-model-2006-2025-r3`、36列）は、2026-12-23の切替まで運用した。今の運用のモデルは[年次の再学習手順](../retraining-operation.md)の「版の履歴」の最後の行である。
+
 | 項目 | 値 |
 | --- | --- |
 | trainのレース数・馬数 | 56,098・793,735（除外0件） |
