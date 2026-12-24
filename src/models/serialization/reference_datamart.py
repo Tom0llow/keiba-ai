@@ -49,6 +49,7 @@ from make_features.reference_raw import (
     identifier,
     positive_integer,
     race_identity,
+    rows_by_race,
     validate_reference_projections,
     workout,
 )
@@ -270,7 +271,7 @@ class ReferenceDatamartBuilder:
             view = self._history.view(day, self._pedigrees)
             workout_view = self._workouts.view(day)
             o1_rows, o2_rows = markets(day)
-            o1, o2 = _by_race(o1_rows), _by_race(o2_rows)
+            o1, o2 = rows_by_race(o1_rows), rows_by_race(o2_rows)
             row_hash = _RowHashes()
             for _, manifest, target_ra, target_se in day_targets:
                 identity = cast(str, manifest["race_id"])
@@ -326,7 +327,7 @@ class ReferenceDatamartBuilder:
         race_rows: list[dict[str, object]] = []
         if prepared.schedules:
             o1_rows, o2_rows = markets(self.target_start)
-            o1, o2 = _by_race(o1_rows), _by_race(o2_rows)
+            o1, o2 = rows_by_race(o1_rows), rows_by_race(o2_rows)
             for schedule in prepared.schedules:
                 result = prepared.calculate(
                     schedule.race_id,
@@ -799,13 +800,6 @@ def _observed_after(o1: Sequence[dict[str, object]], freeze: datetime) -> bool:
         except ValueError:
             continue
     return False
-
-
-def _by_race(rows: Sequence[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
-    result: dict[str, list[dict[str, object]]] = {}
-    for row in rows:
-        result.setdefault(race_identity(row), []).append(row)
-    return result
 
 
 def target_rows(

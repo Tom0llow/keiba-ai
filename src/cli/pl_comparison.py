@@ -75,10 +75,11 @@ def model_compare_pl_variants(
     from data.loader.fixed_snapshot import FixedSnapshot
     from data.loader.read_parquet import read_parquet, read_parquet_metadata
     from data.saver.write_json import write_json
-    from data.storage.directory_publisher import publish_directory
+    from data.storage.directory_publisher import publish_directory, require_new_output
     from make_datamart.tables.reference import (
         read_reference_datamart,
         read_reference_datamart_manifest,
+        reference_calculation_parameters,
     )
     from make_features.reference_raw import race_identity
     from models.dataset.calculated import closed_numeric_columns
@@ -93,10 +94,7 @@ def model_compare_pl_variants(
 
     started = perf_counter()
     try:
-        if output_path.exists() or output_path.is_symlink():
-            raise ValueError("output must be a new non-symbolic-link path")
-        if not output_path.parent.is_dir():
-            raise ValueError("output parent directory must already exist")
+        require_new_output(output_path)
         config = load_pl_comparison_config(
             config_dir, config_name=config_name, overrides=overrides or ()
         )
@@ -119,7 +117,7 @@ def model_compare_pl_variants(
             datamart_path,
             expected_manifest_sha256=cast(str, evaluation["datamart_manifest_sha256"]),
         )
-        columns = closed_numeric_columns(_calculation_parameters(datamart_manifest))
+        columns = closed_numeric_columns(reference_calculation_parameters(datamart_manifest))
         names = {column.name for column in columns}
         if _DISTANCE_COLUMN not in names or _PRIOR_POSITION_COLUMN not in names:
             raise ValueError("datamart does not contain required PL residual-segment columns")
@@ -414,18 +412,6 @@ def _validate_snapshot_hashes(
     digest = race.get("sha256") if isinstance(race, Mapping) else None
     if digest != evaluation_race_sha256:
         raise ValueError("snapshot NL_RA_RACE differs from the PL evaluation's graded source")
-
-
-def _calculation_parameters(manifest: Mapping[str, object]) -> Mapping[str, object]:
-    """Return the closed reference-calculation parameters from a datamart manifest."""
-    value: object = manifest
-    for key in ("contract", "settings", "parameters", "calculation"):
-        if not isinstance(value, Mapping) or key not in value:
-            raise ValueError("datamart manifest has no reference calculation contract")
-        value = value[key]
-    if not isinstance(value, Mapping):
-        raise ValueError("datamart manifest has no reference calculation contract")
-    return value
 
 
 def _snapshot_period(

@@ -322,6 +322,18 @@ def read_reference_datamart_manifest(
     return manifest
 
 
+def reference_calculation_parameters(manifest: Mapping[str, object]) -> Mapping[str, object]:
+    """Return the closed reference-calculation parameters from a datamart manifest."""
+    value: object = manifest
+    for key in ("contract", "settings", "parameters", "calculation"):
+        if not isinstance(value, Mapping) or key not in value:
+            raise ValueError("datamart manifest has no reference calculation contract")
+        value = value[key]
+    if not isinstance(value, Mapping):
+        raise ValueError("datamart manifest has no reference calculation contract")
+    return value
+
+
 def read_reference_datamart_target_holds(
     path: Path, *, expected_manifest_sha256: str
 ) -> tuple[dict[str, object], ...]:

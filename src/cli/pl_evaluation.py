@@ -29,10 +29,11 @@ def model_evaluate_pl(
     from data.loader.fixed_snapshot import FixedSnapshot
     from data.saver.write_json import write_json
     from data.saver.write_parquet import write_parquet
-    from data.storage.directory_publisher import publish_directory
+    from data.storage.directory_publisher import publish_directory, require_new_output
     from make_datamart.tables.reference import (
         read_reference_datamart,
         read_reference_datamart_race_ids,
+        reference_calculation_parameters,
     )
     from make_features.real_market import MARKET_COLUMN
     from models.dataset.calculated import closed_numeric_columns
@@ -48,10 +49,7 @@ def model_evaluate_pl(
 
     started = perf_counter()
     try:
-        if output_path.exists() or output_path.is_symlink():
-            raise ValueError("output must be a new non-symbolic-link path")
-        if not output_path.parent.is_dir():
-            raise ValueError("output parent directory must already exist")
+        require_new_output(output_path)
         config = load_pl_evaluation_config(
             config_dir, config_name=config_name, overrides=overrides or ()
         )
@@ -78,7 +76,7 @@ def model_evaluate_pl(
         classification = classify_nl_ra_race_rows(snapshot_race_rows)
         race_subsets = classification.subsets
         snapshot_race_ids = classification.race_ids
-        calculation = _calculation_parameters(manifest)
+        calculation = reference_calculation_parameters(manifest)
         columns = closed_numeric_columns(calculation)
         names = [column.name for column in columns]
         if MARKET_COLUMN not in names:
@@ -167,17 +165,6 @@ def model_evaluate_pl(
         f"folds={len(folds)} variants={len(settings.variants)} test_races={test_races} "
         f"output={output_path}"
     )
-
-
-def _calculation_parameters(manifest: object) -> Mapping[str, object]:
-    value = manifest
-    for key in ("contract", "settings", "parameters", "calculation"):
-        if not isinstance(value, dict) or key not in value:
-            raise ValueError("datamart manifest has no reference calculation contract")
-        value = value[key]
-    if not isinstance(value, dict):
-        raise ValueError("datamart manifest has no reference calculation contract")
-    return cast(Mapping[str, object], value)
 
 
 def _snapshot_inputs(manifest: object) -> tuple[str, str, str, str, tuple[str, ...]]:

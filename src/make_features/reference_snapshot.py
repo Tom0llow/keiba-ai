@@ -42,7 +42,7 @@ from make_features.reference_raw import (
     historical_race,
     identifier,
     normal_result,
-    race_identity,
+    rows_by_race,
     scheduled_start,
     text,
     validate_reference_projections,
@@ -60,13 +60,6 @@ class ReferenceNormalization:
     parameters: CalculationParameters
     held_races: tuple[dict[str, object], ...]
     labels: tuple[dict[str, object], ...]
-
-
-def _groups(rows: Sequence[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
-    result: dict[str, list[dict[str, object]]] = {}
-    for row in rows:
-        result.setdefault(race_identity(row), []).append(row)
-    return result
 
 
 def _one(rows: Sequence[dict[str, object]]) -> dict[str, object]:
@@ -197,7 +190,7 @@ def reference_manifests(
     if type(freeze_offset_seconds) is not int or freeze_offset_seconds < 1:
         raise ValueError("freeze_offset_seconds must be a positive integer")
     manifests: list[dict[str, object]] = []
-    for identity, candidates in sorted(_groups(rows).items()):
+    for identity, candidates in sorted(rows_by_race(rows).items()):
         scheduled = scheduled_start(_one(candidates))
         manifests.append(
             {
@@ -246,7 +239,7 @@ def normalize_reference_history(
     rules: Mapping[str, object],
 ) -> tuple[list[HistoricalRace], list[dict[str, object]]]:
     """Normalize every stored race once, holding whole races that are not normal results."""
-    history_ra, history_se = _groups(ra_rows), _groups(se_rows)
+    history_ra, history_se = rows_by_race(ra_rows), rows_by_race(se_rows)
     held: list[dict[str, object]] = []
     history = []
     for identity in sorted(history_ra.keys() | history_se.keys()):
@@ -522,8 +515,8 @@ def normalize_reference_input(raw: Mapping[str, object]) -> ReferenceNormalizati
         sources["history_ra"], sources["history_se"], rules=rules
     )
     workouts = tuple(workout(row, kind=kind) for kind in ("hc", "wc") for row in sources[kind])
-    target_ra, target_se = _groups(sources["target_ra"]), _groups(sources["target_se"])
-    label_ra, label_se = _groups(sources["label_ra"]), _groups(sources["label_se"])
+    target_ra, target_se = rows_by_race(sources["target_ra"]), rows_by_race(sources["target_se"])
+    label_ra, label_se = rows_by_race(sources["label_ra"]), rows_by_race(sources["label_se"])
     observations = []
     labels = []
     for manifest in sorted(manifests, key=lambda r: str(r["race_id"])):

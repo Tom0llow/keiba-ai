@@ -25,11 +25,12 @@ def model_train_pl(
     import numpy as np
 
     from configuration.pl_training import load_pl_training_config
-    from data.storage.directory_publisher import publish_directory
+    from data.storage.directory_publisher import publish_directory, require_new_output
     from make_datamart.tables.reference import (
         read_reference_datamart,
         read_reference_datamart_label_usable_through,
         read_reference_datamart_manifest,
+        reference_calculation_parameters,
     )
     from make_features.real_market import MARKET_COLUMN
     from models.artifacts.pl_model import read_pl_model, write_pl_model
@@ -46,10 +47,7 @@ def model_train_pl(
 
     started = perf_counter()
     try:
-        if output_path.exists() or output_path.is_symlink():
-            raise ValueError("output must be a new non-symbolic-link path")
-        if not output_path.parent.is_dir():
-            raise ValueError("output parent directory must already exist")
+        require_new_output(output_path)
         config = load_pl_training_config(
             config_dir, config_name=config_name, overrides=overrides or ()
         )
@@ -58,7 +56,7 @@ def model_train_pl(
         manifest = read_reference_datamart_manifest(
             datamart, expected_manifest_sha256=expected_sha256
         )
-        columns = closed_numeric_columns(_calculation_parameters(manifest))
+        columns = closed_numeric_columns(reference_calculation_parameters(manifest))
         names = [column.name for column in columns]
         if MARKET_COLUMN not in names:
             raise ValueError(f"datamart does not contain the market column {MARKET_COLUMN!r}")
@@ -137,17 +135,6 @@ def model_train_pl(
         f"label_usable_through={final.audit.label_usable_through.astimezone(UTC).isoformat()} "
         f"manifest_sha256={manifest_sha256}"
     )
-
-
-def _calculation_parameters(manifest: object) -> Mapping[str, object]:
-    value = manifest
-    for key in ("contract", "settings", "parameters", "calculation"):
-        if not isinstance(value, dict) or key not in value:
-            raise ValueError("datamart manifest has no reference calculation contract")
-        value = value[key]
-    if not isinstance(value, dict):
-        raise ValueError("datamart manifest has no reference calculation contract")
-    return cast(Mapping[str, object], value)
 
 
 def _validate_years(train_start_year: int, valid_year: int, period: Mapping[str, object]) -> None:

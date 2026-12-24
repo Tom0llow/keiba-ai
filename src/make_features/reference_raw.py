@@ -135,6 +135,22 @@ def race_identity(row: Mapping[str, object]) -> str:
     return result
 
 
+def rows_by_race(rows: Sequence[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
+    """Group rows by their complete race key in input order; a malformed key fails."""
+    result: dict[str, list[dict[str, object]]] = {}
+    for row in rows:
+        result.setdefault(race_identity(row), []).append(row)
+    return result
+
+
+def distinct_rows(rows: Sequence[dict[str, object]]) -> list[dict[str, object]]:
+    """Return the rows with identical copies counted once, in first-seen order."""
+    unique: dict[tuple[tuple[str, object], ...], dict[str, object]] = {}
+    for row in rows:
+        unique.setdefault(tuple(sorted(row.items())), row)
+    return list(unique.values())
+
+
 def validate_reference_projections(
     tables: object, *, label_results: Sequence[Mapping[str, object]] = ()
 ) -> None:
