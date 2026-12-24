@@ -11,6 +11,8 @@
 2016〜2025年は、加える列の仮説を選ぶのに使った期間である。試行の結果は残すが、採否の比較には使わない。
 2027年向けの作り直しは、44列の`all_columns`のまま進める。
 
+後の節「運用の成果物の作り直し」に、この試行のdatamartを使って2026-12-21に作り直し、2026-12-23から運用している3成果物の計測を残す。
+
 ## 実行
 
 worktree（この変更のブランチ）から、運用のcheckoutの`data/processed`と`output/`を絶対パスで指定して実行した。
@@ -20,11 +22,11 @@ uv run python src/main.py datamart build-reference --config-name measure --overr
 uv run python src/main.py model evaluate-pl --config-name measure --override processed_root=<data/processed> --override datamart_path=<上のdatamart> --override datamart_manifest_sha256=<manifestのSHA-256> --output <output/pl-evaluation-2016-2025-added-columns>
 uv run python src/main.py model evaluate-pl --config-name measure （上と同じ上書き） --override lightgbm.seed=1 --override "variants=[{name:all_columns,excluded_columns:[]},{name:without_added_columns,excluded_columns:[<加えた8列>]}]" --output <output/pl-evaluation-2016-2025-added-columns-seed1>
 uv run python src/main.py model train-pl --config-name final --override datamart_path=<上のdatamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override variant.name=all_columns --override "variant.excluded_columns=[]" --output <output/pl-final-model-2006-2025-added-columns>
-uv run python src/main.py model backtest-betting --config-name measure --override processed_root=<data/processed> --override pl_evaluation_path=<7 variantの評価> --override pl_predictions_sha256=<predictions.parquetのSHA-256> --override pl_report_sha256=<report.jsonのSHA-256> --output <output/ev-betting-backtest-2016-2025-added-columns>
+uv run python src/main.py model backtest-betting --config-name measure --override processed_root=<data/processed> --override pl_evaluation_path=<7 variantの評価> --override pl_predictions_sha256=<predictions.parquetのSHA-256> --override pl_report_sha256=<report.jsonのSHA-256> --override pl_variant=without_added_columns --output <output/ev-betting-backtest-2016-2025-added-columns>
 uv run python src/main.py model fit-betting-estimator --backtest <上のバックテスト> --backtest-report-sha256 <バックテストのreport.jsonのSHA-256> --pl-evaluation <7 variantの評価> --processed-root <data/processed> --output <output/ev-betting-estimator-2026-added-columns>
 ```
 
-バックテストは、試行時の`configs/betting_backtest/measure.yaml`の既定であった`pl_variant`・`test_years`（2016〜2025年）のままである。
+バックテストは、元の36列と同じ入力の`without_added_columns`で行った。今の`configs/betting_backtest/measure.yaml`の既定は`all_columns`なので、再現では上のように`pl_variant`を指定する。`test_years`は2016〜2025年である。
 
 ## 条件
 
@@ -80,7 +82,7 @@ uv run python src/main.py model fit-betting-estimator --backtest <上のバッ�
 
 ## 運用のバックテストと推定器との一致
 
-7 variantの評価結果に、試行時の既定の`pl_variant`（`without_added_columns`）でバックテストと推定器の作成を行い、運用の結果（バックテストの
+7 variantの評価結果に、`pl_variant`=`without_added_columns`でバックテストと推定器の作成を行い、運用の結果（バックテストの
 report SHA-256 `7a4ebe7fe32766da9e4920c25385588bb3acdce160474368411b885bc28658c9`、推定器`output/ev-betting-estimator-2026-final`）と比べた。
 
 - バックテストのreportは、年ごと・全test年の結果、方法、選択、推定、件数、方策がすべて一致した（平地重賞1,289レース、購入331レース、
@@ -88,7 +90,7 @@ report SHA-256 `7a4ebe7fe32766da9e4920c25385588bb3acdce160474368411b885bc28658c9
 - 推定器のmanifestは、入力の識別（バックテストのreportと評価のSHA-256・variant）と出所だけが異なり、方法（`blend_width`）と係数は
   一致した。
 
-評価結果のvariantが増えても、試行時の既定のvariantを使うバックテストと推定器の結果は変わらない。
+評価結果のvariantが増えても、`without_added_columns`を使うバックテストと推定器の結果は変わらない。
 
 ## 追加8列の年ごとの欠損
 
@@ -255,6 +257,44 @@ z=(実際−Σp)/√Σp(1−p)を求めた。1より小さい比は、モデル�
   snapshotを直接結合して求めた前走で、定義が異なるため比べない。
 - 6歳・7歳以上の過大評価は縮み、3着以内の比はほぼ1になったが、勝ちの比はまだ0.86〜0.88で、zは−3.6〜−4.6である。
   ダート1400m以下の内・外の偏りはわずかに縮んだ。前走の着差の区分の偏りは残り、3着以内では広がった区分もある。
+
+## 運用の成果物の作り直し（2026-12-21、#130）
+
+ADR-051の変更は、2027年向けの切替より前にmainへマージされた。そのため、[ADR-048](../decisions/ADR-048-rebuild-and-retrain-once-a-year-after-the-last-race-day.md)決定9の臨時の作り直しとして、
+今の年の範囲の3成果物を44列で作り直し、2026-12-23に運用を切り替えた（ADR-051 Amendment 1、[年次の再学習手順](../retraining-operation.md)の「版の履歴」）。
+
+学習用datamartは、この試行で構築したものをそのまま使った（試行の後に特徴量とdatamartのコードは変わっていない）。評価から最終学習までは、
+mainのコミット`ffc3954`の別のcheckoutで、`measure`と`final`の既定（`all_columns`）のまま行った。
+
+| 段階 | 出力 | 所要時間 | SHA-256 |
+| --- | --- | --- | --- |
+| 学習用datamart（試行のもの） | `output/reference-datamart-2006-2025-added-columns` | — | manifest `be94e8aafc807ca54242acf503500a344f8545b920c95052d2c63a208deaf669` |
+| 評価（7 variant、seed 0） | `output/pl-evaluation-2016-2025-r2` | 約58分 | report `3e925beecaf88a46a0ac5665b9f51bcdc83f8ed80f5760f93e12e6ecd441c9cd`、predictions `5062d58e18d6130533ee846a64d653ac0fa0b1b4a7a69118bbfb32de781d85e0` |
+| バックテスト（`pl_variant`=`all_columns`） | `output/ev-betting-backtest-2016-2025-r5` | 約3分 | report `008d03815b78f3c8ab5ffc00a2a245696693b9f18e8bc3804136d4681484618c` |
+| 推定器の作成（target 2026） | `output/ev-betting-estimator-2026-r2` | 約3分 | manifest `73cb082c7ad5d8d57d779551bef1634c7439cc207229ac492e113291e6f76be9` |
+| 最終学習（`all_columns`） | `output/pl-final-model-2006-2025-r4` | 約2分 | manifest `a002f78192d2ab8a8920d94ca5a3594b5db060591175d24e52390cc29c762f5b`、`model.txt` `25a495ad3cf1db723e9c1983788eaf4e5b5bf3ed9e796a7491c91236afa397da` |
+
+- 評価の`predictions.parquet`は、試行の評価（7 variant、seed 0）と、共通の全列・全2,890,517行で完全に一致した。上の「7 variantの指標」は、
+  運用の評価の値でもある。
+- 最終モデルの`model.txt`は、試行の最終モデルとバイト単位で同じだった。上の「最終学習」の表は、運用のモデルの値でもある。
+- この節より前で比べる相手とした「運用のdatamart」「運用の評価」「運用のモデル」などは、切替の前の36列の版（モデルは`output/pl-final-model-2006-2025-r3`）を指す。
+
+切替の前の36列の版と並べた値は次のとおりである。確認のための記録で、加えた列の採否には使わない（ADR-051の決定5）。
+
+| 項目 | 36列の版 | 44列の版 |
+| --- | --- | --- |
+| バックテストの平地重賞（うちPLの確率があるもの） | 1,289（1,103） | 1,289（1,103） |
+| 購入レース・的中レース | 331・73 | 276・80 |
+| 購入額・受取額 | 475,200円・405,760円 | 513,400円・439,250円 |
+| 回収率［95%区間］ | 0.8539［0.6879, 1.0357］ | 0.8556［0.6912, 1.0274］ |
+| 推定器の方法・`α`・`β` | `blend_width`・0.6815・0.4534 | `blend_width`・0.7112・0.4279 |
+
+バックテストは36列の版が`output/ev-betting-estimates-2016-2025-r6`、推定器は`output/ev-betting-estimator-2026-final`である。回収率はどちらも1を下回り、
+提示額は0円のままとする。
+
+切替の前に、運用のcheckoutで2026-11-15の実データを使い、特徴量・予測・購入案の3つの常駐CLIを通しで動かした（特徴量のCLIだけ、時計を当日に合わせた）。
+対象の36レースのうち16レースの特徴量を公開し、20レースを保留した。保留はすべて、当日のオッズの取得の失敗と遅れによる。重賞の1レースは、予測と
+提示額0円の購入案まで公開した。実際の開催日の起動と、race-day-oddsとの同時の実行は、この時点では確かめていない。
 
 ## 制約
 

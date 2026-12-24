@@ -1,9 +1,10 @@
 defaults:
   - evaluate
   - _self_
-# The policy, final_odds and estimation values were fixed before the measurement (ADR-043,
-# ADR-044); do not change them after the measurement. test_years follows the yearly rebuild
-# (ADR-048). pl_variant is the operational 44-column all_columns variant (ADR-051); the
+# bet_types, policy, final_odds, bootstrap and estimation were fixed before the measurement
+# (ADR-043, ADR-044); do not change them after it. test_years follows the yearly rebuild
+# (ADR-048).
+# pl_variant is the operational 44-column all_columns variant (ADR-051); the
 # 36-column ADR-043 measurement used the inputs now named without_added_columns.
 # Pass processed_root, pl_evaluation_path and the two SHA-256 values with --override.
 # final_odds repeats ADR-042's fixed place_mid settings (configs/final_odds_evaluation/measure.yaml).

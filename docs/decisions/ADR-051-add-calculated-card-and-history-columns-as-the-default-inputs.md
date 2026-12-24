@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-26
 - Decision Owners: Repository maintainers
-- Related Issues/PRs: Refs #83・#57
+- Related Issues/PRs: Refs #83・#57・#130
 - Supersedes: N/A（[ADR-043](ADR-043-fix-an-expected-value-win-and-place-policy-and-backtest-graded-races.md)の決定1と[ADR-038](ADR-038-train-and-persist-the-final-top3-pl-model.md)の決定2のvariant`all_columns`を44列の既定として改める。両ADRの36列の計測と最終学習の入力は、同じ列・同じ順の`without_added_columns`である。決定4。[ADR-054](ADR-054-select-stage-3-improvements-on-2021-2025-and-confirm-on-2026.md)の決定6（Stage A・Bを経た候補だけを運用に反映する）を、#83の8列には適用しない。決定5）
 - Superseded by: N/A
 
@@ -40,6 +40,18 @@
 6. **variantの一致を購入案の起動時に確かめる**: `model propose-bets-live`は、推定器を計測したPLの評価のvariant（`sources.pl_evaluation.variant`）とPLモデルのvariant（`features.variant`）の名前が違えば、出力を作らずに起動を拒否する。推定器は列を記録していないので、名前だけを比べる。
 7. **マージと切替の時期**: この変更のコードは36列の学習用datamartを拒否するので、変更のPRは2027年向けの切替の夜にマージする。2027年向けの作り直しは、ADR-048決定9の別checkoutの手順（このブランチのworktreeで、運用のcheckoutの`data/processed`と`output/`を絶対パスで指定する）で行う。このブランチのコードは切替の夜まで当日の運用のcheckoutに入れない（PRのマージ前に、運用のcheckoutでmainを`git pull`するのは差し支えない）。作り直しの前にこのブランチへmainを取り込み、マージの前にmainが進んでいたらもう一度取り込む（rulesetが最新のブランチと最後のpushへの承認を求める）。進んだ変更が特徴量・datamart・学習・予測のコードに関わるなら、作り直す（読込は記録された計算契約を照合するが、動いているコードとの違いは検出しない）。
 8. **段階3のStage Bの列**: この変更の後、`configs/pl_evaluation/stage_temperatures.yaml`・`stage_offsets.yaml`の基準`all_columns`と候補のvariantは44列になる。2027年向けの作り直しで行う2026年のStage B（[ADR-056](ADR-056-compare-pl-stage-offset-scores.md)の`first_stage_offset`など）は、この44列で行う。[ADR-055](ADR-055-compare-per-stage-pl-temperatures-in-evaluation.md)・ADR-056のStage Aは、当時の運用と同じ36列で行った。
+
+### Amendment 1: 切替の夜より前のマージと、年内の臨時の切替（2026-12-23）
+
+- 2026-12-23に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #130。
+- この変更のPR（#119）は、決定7の「2027年向けの切替の夜」より前の2026-12-21に、mainへマージされた（`ffc3954`）。mainのコードは、当時運用していた36列の学習用datamartを拒否する。人間は同じ日に、コードを36列の成果物に合わせず、[ADR-048](ADR-048-rebuild-and-retrain-once-a-year-after-the-last-race-day.md)決定9の臨時の作り直しとして、今の年の範囲の3成果物を44列で作り直し、年内に切り替えると決めた。
+- 運用のcheckoutは2026-12-21に`ffc3954`へ更新し、3成果物は2026-12-23に44列の版へ切り替えた。版は[年次の再学習手順](../retraining-operation.md)の「版の履歴」に、計測は[計算済みの列の追加の試行](../experiments/pl-added-columns.md)の「運用の成果物の作り直し」に記録した。
+- このため、この本文を次のように読み替える。
+  - 決定7・Risks・Operational Impact・Migrationと、Consequencesの「年末までマージできず」: 切替の夜のマージ、ブランチのworktreeでの作り直し、ブランチへのmainの取り込みは、もう要らない。2027年向けの作り直しは、運用のcheckoutで、ADR-048の通常の手順で行う。作り直しから切替までに取り込んだ変更が特徴量・datamart・学習・予測のコードに関わるなら作り直す、という規則は残す。
+  - Rollback: 36列の版へ戻すときは、コードを`83fb809`へ、3成果物を36列の版へ、一緒に戻す。2026年の開催日では、その版の2026年の推定器を使えるので、購入案の常駐CLIも動かせる（ADR-048決定9）。2027年向けの切替からの切り戻しは44列の版へ戻すので、この変更の前のコードへは戻さない。
+  - Consequencesの「前年の記録と並べた差には、36列から44列への変更が含まれる」: 2027年向けの作り直しは44列の版の記録と並べるので、当てはまらない。
+- 決定5は変えない。臨時の作り直しの評価とバックテストは、加えた列の採否に使わない。
+- 決定4の`configs/betting_backtest/measure.yaml`の注記の対象には、[ADR-043](ADR-043-fix-an-expected-value-win-and-place-policy-and-backtest-graded-races.md)が計測の前に固定した券種（`bet_types`）と、回収率の区間のbootstrap（`bootstrap`）も含める。`test_years`と`pl_variant`は含めない。
 
 ---
 
@@ -191,6 +203,7 @@ Reason not selected: 人間が44列をすぐ運用の既定にすると決定し
 
 ## Follow-up Actions
 
+- [x] 今の年の範囲の3成果物を44列で作り直し、年内に切り替える（#130、Amendment 1）。
 - [ ] 2027年向けの作り直しで、44列の`all_columns`を使う成果物を構築して切り替える（#57）。
 - [ ] 作り直し後のPRで、群ごとのvariantを翌年以降の評価に残すかを決める（ADR-048決定7）。
 
@@ -202,3 +215,4 @@ Reason not selected: 人間が44列をすぐ運用の既定にすると決定し
 | --- | --- | --- |
 | 2026-11-26 | Accepted | GATE 1で人間が、8列の追加（馬番は加えない）、採否まで既定を元の36列、事前の試行、年末の切替の夜のマージ、variantの一致の確認を決定した |
 | 2026-12-20 | Accepted | mainの取り込みの際に人間が、`all_columns`（44列）を運用の既定にし、2027年向けの作り直しでの採否比較と頭数の意味がずれるレースの件数確認を行わないと決定した。#83の8列にはADR-054の手順を適用せず、2026年のStage Bは44列で行う（決定4・5・8を改めた・加えた） |
+| 2026-12-23 | Accepted | Amendment 1を追加した。PR #119は切替の夜より前の2026-12-21にマージされ、人間は同じ日に、ADR-048決定9の臨時の作り直しで44列の3成果物を作り、年内に切り替えると決めた。運用のcheckoutは2026-12-21に更新し、3成果物は2026-12-23に切り替えた（#130） |

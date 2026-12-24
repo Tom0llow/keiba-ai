@@ -684,8 +684,9 @@ uv run python src/main.py model evaluate-pl --config-name stage_offsets --overri
 
 `model compare-pl-variants`は、公開済みのPL評価を再実行せず、`report.json`と`predictions.parquet`を
 SHA-256で固定してvariant同士の比較と区分別残差を求める。比較の組は`candidate`（候補）と`baseline`（基準）の
-リストで指定する。評価のdatamartは閉じた数値列（ADR-051の後は44列）と照合するので、2026年までの36列の評価（運用の
-`output/pl-evaluation-2016-2025-graded-final3`、ADR-055・ADR-056のStage Aを含む）は拒否される。それらはADR-051の前のcommitで比べる。
+リストで指定する。評価のdatamartは閉じた数値列（ADR-051の後は44列）と照合するので、36列の評価（2026-12-23の切替まで
+運用の評価だった`output/pl-evaluation-2016-2025-graded-final3`と、ADR-055・ADR-056のStage A）は拒否される。
+それらはADR-051の前のcommit（`d950cab`）で比べる。
 下の例は、2027年向けの作り直しの44列の評価を比べる。
 
 ```powershell
@@ -726,7 +727,7 @@ Stage Bは`--config-name stage_offsets_stage_b`を付け、候補`all_columns_fi
 検定統計量ではないことを記録する。利用可能な区分には`definition`、`available: true`、
 `variants`を、利用できない区分には`definition`、`available: false`、`reason`を記録する。
 
-ADR-051の前のコードによる、運用評価`output/pl-evaluation-2016-2025-graded-final3`（36列、`all_columns`と`without_market`）での
+ADR-051の前のコードによる、当時の運用の評価`output/pl-evaluation-2016-2025-graded-final3`（36列、`all_columns`と`without_market`）での
 確認では、両variantのpooled calibrated平均と29,754レースが保存済み予測から再現された。ダート4区分と
 馬齢3・6・7歳以上の残差はPR #119の試行値と一致し、符号付き着差を使う2区分は36列のdatamartに列がないため
 `unavailable`となった。`output/pl-comparison-2016-2025-graded-final3/report.json`の生成は約75秒、
@@ -766,7 +767,7 @@ uv run python src/main.py model train-pl --config-name final --override datamart
 ```powershell
 uv run python src/main.py model predict-pl-live `
   --features-root output/race-day-20261115 `
-  --pl-model output/pl-final-model-2006-2025 `
+  --pl-model <PLモデル> `
   --pl-model-manifest-sha256 <manifestのSHA-256> `
   --date 2026-11-15 --processed-root data/processed `
   --snapshot-id <CURRENTのID> `
@@ -855,9 +856,9 @@ uv run python src/main.py model backtest-betting --config-name measure --overrid
 
 ```powershell
 uv run python src/main.py model fit-betting-estimator `
-  --backtest output/ev-betting-estimates-2016-2025-r6 --backtest-report-sha256 <report.jsonのSHA-256> `
-  --pl-evaluation output/pl-evaluation-2016-2025-graded-final3 --processed-root data/processed `
-  --output output/ev-betting-estimator-2026
+  --backtest output/ev-betting-backtest-2016-2025-r5 --backtest-report-sha256 <report.jsonのSHA-256> `
+  --pl-evaluation output/pl-evaluation-2016-2025-r2 --processed-root data/processed `
+  --output output/ev-betting-estimator-2026-r2
 ```
 
 - 成果物は`manifest.json`だけで、stdoutの要約のmanifestのSHA-256で識別する。読込は、形式・帯・年の順序・方策と、記録した
@@ -932,8 +933,8 @@ uv run python src/main.py model record-purchases --ledger data/purchases/ledger.
 ```powershell
 uv run python src/main.py model propose-bets-live `
   --predictions-root output/pl-race-day-20261115 --features-root output/race-day-20261115 `
-  --estimator output/ev-betting-estimator-2026 --estimator-manifest-sha256 <manifestのSHA-256> `
-  --pl-model output/pl-final-model-2006-2025 --pl-model-manifest-sha256 <manifestのSHA-256> `
+  --estimator <推定器> --estimator-manifest-sha256 <manifestのSHA-256> `
+  --pl-model <PLモデル> --pl-model-manifest-sha256 <manifestのSHA-256> `
   --date 2026-11-15 --processed-root data/processed --snapshot-id <CURRENTのID> `
   --output output/ev-proposal-20261115 --ledger data/purchases/ledger.jsonl
 ```

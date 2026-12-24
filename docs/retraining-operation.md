@@ -16,13 +16,18 @@
 
 ## 2027年向けの作り直しでの注意（ADR-051）
 
-[ADR-051](decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)は閉じた数値列に8列を加え、`all_columns`（44列）を運用の既定にした。この変更のコードは、それまでの36列の学習用datamartを、特徴量の常駐CLI・`model evaluate-pl`・`model train-pl`・`model compare-pl-variants`で拒否する。そのため、この変更のPRは2027年向けの切替の夜にマージする。2027年向けの作り直しは「臨時の作り直し」の節と同じく、手順1の取得とsnapshotの固定を当日の運用のcheckoutで行い、手順2〜6をこの変更のブランチのworktree（別のcheckout・環境）で、運用のcheckoutの`data/processed`と`output/`を絶対パスで指定して行う。このブランチのコードは、切替の夜まで当日の運用のcheckoutに入れない（このPRのマージ前なら、当日の修正などのために運用のcheckoutでmainを`git pull`するのは差し支えない）。切替の夜は、運用のcheckoutの`git rev-parse HEAD`を記録してから、PRのマージの後に運用のcheckoutを`git pull`で更新し、「切替」の節の新しい3成果物で常駐CLIを起動する。切り戻しでは、運用のcheckoutで記録したコミットを`git checkout`し、前年のdatamartとPLモデルで常駐CLIを動かす。その後に当日の修正をmainから取り込むには、先にこの変更を取り消すPRが要る（rulesetがCIと最後のpushへの承認を求めるので、切替の夜には間に合わない）。記録したコミットの`git checkout`では運用のcheckoutがブランチから外れ、`git pull`できない。取り消しのPR（または直した版）がマージされたら、`git switch main`と`git pull`でブランチへ戻す。
+閉じた数値列に8列を加えて`all_columns`（44列）を運用の既定にした変更（[ADR-051](decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)）は、2026-12-21にmainへマージした。運用のcheckoutは同じ日に更新し、3成果物は2026-12-23に44列の版へ切り替えた（ADR-051 Amendment 1、「版の履歴」の2行目）。2027年向けの作り直しは、運用のcheckoutで、下の「手順」のとおりに行う。ADR-051のための別のcheckoutは要らない。
 
-手順2の前に、このブランチにmainを取り込み、PRを最新にしておく。作り直しの成果物は、取り込んだ後のコードで作る。作り直しの後、マージまでにmainが進んだら、マージの前に必ずもう一度取り込む（`main`のrulesetは最新のブランチでの`Quality`・`Test`と、最後のpushへのcode ownerの承認を求める。取り込みのpushはClaude Codeが行い、人間はその最後のpushを承認する）。進んだ変更が特徴量・datamart・学習・予測のコードに関わるなら、取り込んだうえで手順2から作り直す。datamart・PLモデルの読込は記録された計算契約と入力を照合するが、動いているコードとの違いは検出しないためである。取り込み・CI・承認と、必要なら作り直しの時間を、切替の夜より前に見込んでおく。
+- 前年の記録には、44列の評価`output/pl-evaluation-2016-2025-r2`、バックテスト`output/ev-betting-backtest-2016-2025-r5`、推定器`output/ev-betting-estimator-2026-r2`を使う（[運用の成果物の作り直し](experiments/pl-added-columns.md)）。切替の前の運用の記録（`output/pl-evaluation-2016-2025-graded-final3`など）の`all_columns`は、元の36列である。
+- 2027年向けの切替から切り戻すときは、「版の履歴」の2行目の版へ戻す。この版も44列なので、ADR-051の前のコードへは戻さない。
 
 ## 手順
 
 以下の値は初回の`Y`=2027を例にする。翌年以降は、対象終了日、test年、valid年、出力名の末尾を年`Y`に合わせて読み替える。各段階のstdoutの要約と、以下で示すSHA-256の値を残す。CLIへ渡すSHA-256は小文字の16進でなければならない。`Get-FileHash`は大文字を出すので、`(Get-FileHash <ファイル> -Algorithm SHA256).Hash.ToLower()`で得る。失敗した段階は、同じ入力と設定で新しい`--output`を指定してやり直す。
+
+手順2の前に、作り直しに使うcheckoutへ最新のmainを取り込む（運用のcheckoutでは`git pull`と`uv sync --locked`）。取り込みの前と後の`git rev-parse HEAD`を控える。運用のcheckoutの取り込む前のコミットは、前年の版へ切り戻すときに戻すコードである。
+
+手順2から切替までは、作り直しに使うcheckoutのコードを変えない。途中でmainの変更を取り込み、それが特徴量・datamart・学習・予測のコードに関わるなら、手順2から作り直す。コードの変更は、各段階の検査では検出しきれないためである。学習用datamartの列が動いているコードと違えば、特徴量の常駐CLI・`model evaluate-pl`・`model train-pl`・`model compare-pl-variants`は拒否するが、`model backtest-betting`と`model fit-betting-estimator`は照合しない。列を変えない計算・学習・予測のコードの変更は、どのCLIも検出しないことがある。
 
 ### 1. 固定snapshotを作る
 
@@ -64,7 +69,7 @@ uv run python src/main.py datamart build-reference `
 (Get-FileHash output/reference-datamart-2006-2026/manifest.json -Algorithm SHA256).Hash.ToLower()
 ```
 
-2027年向けの初回（ADR-051の44列の最初の構築）では、所要時間に加えてCPU時間とピークcommitを、子孫のプロセスまで含めて測り、「記録として残すもの」に残す。試行では測れなかった（[計算済みの列の追加の試行](experiments/pl-added-columns.md)）。venvの`python.exe`は実体のインタープリタを子として起動するため、起動したプロセスだけを測ると、CPU時間は0になり、ピークcommitも実体より小さく出る。Windowsのジョブ（Job Object）を作り、構築のプロセスを停止状態で起動してジョブに入れてから再開し、終了後にジョブ全体のCPU時間とピークcommitを読む（Win32 APIの`CreateJobObject`・`AssignProcessToJobObject`・`QueryInformationJobObject`。起動後にジョブに入れると、先に起動した子がジョブの外に残る）。この計測は、人間の依頼でClaude Codeが自分の道具で行ってよい。測れなかったときは「未計測」と記録し、構築とその後の手順は止めない。
+2027年向けの作り直しでは、所要時間に加えてCPU時間とピークcommitを、子孫のプロセスまで含めて測り、「記録として残すもの」に残す。運用中の44列のdatamartはADR-051の試行で構築したもので、そのときは測れなかった（[計算済みの列の追加の試行](experiments/pl-added-columns.md)）。venvの`python.exe`は実体のインタープリタを子として起動するため、起動したプロセスだけを測ると、CPU時間は0になり、ピークcommitも実体より小さく出る。Windowsのジョブ（Job Object）を作り、構築のプロセスを停止状態で起動してジョブに入れてから再開し、終了後にジョブ全体のCPU時間とピークcommitを読む（Win32 APIの`CreateJobObject`・`AssignProcessToJobObject`・`QueryInformationJobObject`。起動後にジョブに入れると、先に起動した子がジョブの外に残る）。この計測は、人間の依頼でClaude Codeが自分の道具で行ってよい。測れなかったときは「未計測」と記録し、構築とその後の手順は止めない。
 
 ### 3. PL確率を評価する
 
@@ -149,7 +154,7 @@ Stage Bの結果は切替を変えない。切替と並べて行う必要はな�
 - 推定器の`target_year`が2027であること、最終モデルのvalid年が2026であることを確認する。
 - バックテストの`report.json`の`config.pl_variant`と、PLモデルの`manifest.json`の`features.variant`が同じで、PLモデルの`features.excluded_columns`が評価の`report.json`の同名のvariantの`excluded_columns`と同じである。購入案の常駐CLIは名前の違いだけを起動時に拒否する。
 - PLモデルの`training.label_usable_through`が、切替後の最初の開催日の最も早いfreezeより前である。
-- 評価のtest年2026の成績、バックテストの回収率と95%区間、推定器の`method`・`α`・`β`を前年の記録と並べる。2026年までの記録の`all_columns`は元の36列で、2027年向けの`all_columns`（44列）とは列が違うので、前年との差には列の変更が含まれる。この並べ方は確認のためで、加えた列の採否には使わない（ADR-051の決定5）。ADR-042〜045の採否、方策、方法の選択を変えうる差があれば、人間が判断する。
+- 評価のtest年2026の成績、バックテストの回収率と95%区間、推定器の`method`・`α`・`β`を前年の記録と並べる。2027年向けの作り直しでは、前年の記録に44列の版を使う（「2027年向けの作り直しでの注意」）。この並べ方は確認のためで、加えた列の採否には使わない（ADR-051の決定5）。ADR-042〜045の採否、方策、方法の選択を変えうる差があれば、人間が判断する。
 
 提示額は0円のままとし、この確認で方策や提示額を変更しない。
 
@@ -192,15 +197,35 @@ uv run python src/main.py --retrieve --mode=historical-odds
 
 新しい3成果物が揃わない、常駐CLIが起動に失敗する、または新しいモデルのラベル利用境界が最初の開催日に届かない場合は、特徴量と予測の常駐CLIを前年のdatamartとPLモデルで動かす。購入案の常駐CLIは起動しない。前年の推定器は新しい年の`--date`に対して起動できないためである。
 
-新しい版へ切り替えた後に問題が出た場合も同じ手順で切り戻す。前年の版で運用した開催日を、この文書の「前年の版で運用した開催日」の表に記録する。
+新しい版へ切り替えた後に問題が出た場合も同じ手順で切り戻す。新しい版が間に合わないときも、切替の後に切り戻すときも、作り直しの前または切替でコードや依存を替えていたら、控えておいたコミットのコード・依存と成果物を必ず一緒に戻す。前年の版で運用した開催日を、この文書の「前年の版で運用した開催日」の表に記録する。
 
 運用した学習用datamart、PLモデル、推定器のディレクトリは消さずに残す。[ADR-047](decisions/ADR-047-connect-wide-and-exacta-race-day-odds-to-expected-value-decisions.md)の評価では、当日に残した特徴量を、その開催日に結び付いたPLモデルで後から採点する。特徴量はモデルと同じ学習用datamartに結び付くため、ほかのモデルでは採点できない。各開催日のモデルは、「版の履歴」の表の切替日と、「前年の版で運用した開催日」の表で決まる（ADR-047の決定6の「その年の固定したPLモデル」は、ADR-048の決定7でこの意味に改めた）。
+
+### 36列の版へ戻すとき
+
+「版の履歴」の1行目の版（36列）は、ADR-051の後のコードでは動かない。特徴量の常駐CLIが、36列の学習用datamartを拒否する。この版へ戻すときは、コードを`83fb809`（44列のコードへ更新する前の、運用のcheckoutのコミット）へ、3成果物を1行目の版へ、必ず一緒に戻す。
+
+1. 常駐CLIとrace-day-oddsが動いていないことを確かめ、運用のcheckoutの今のコミットを控えてから、コードと依存を戻す。
+
+   ```powershell
+   git rev-parse HEAD
+   git checkout 83fb809
+   uv sync --locked
+   ```
+
+   運用のcheckoutにあるこの文書も古い版に戻るので、続きはGitHubのmainの版で読む。
+
+2. 推定器の取り違えは、起動時に検出されない（どちらの版の推定器も2026年用で、variantの名前も同じである）。`--estimator`と`--estimator-manifest-sha256`が1行目の値であることを、起動の前に確かめる。
+3. 「版の履歴」の1行目の3成果物で常駐CLIを起動する。2026年の開催日では、この版の2026年の推定器を使えるので、購入案の常駐CLIも起動する。2027年の開催日では起動しない。
+4. この版で運用した開催日を「前年の版で運用した開催日」の表に記録する。
+
+`git checkout`の後の運用のcheckoutはブランチから外れ、`git pull`できない。この版のままmainの修正を取り込むには、先にADR-051の変更を取り消すPRが要る。44列の版へ進めるときは、`git switch main`・`git pull`・`uv sync --locked`を行い、3成果物も44列の版にする。このときも、推定器が44列の版のものであることを確かめる。
 
 ## 作り直しの後のPR
 
 作り直しと切替の記録を残すPRを作る。次を更新する。
 
-- `configs/pl_evaluation/measure.yaml`と`configs/betting_backtest/measure.yaml`の`test_years`（`configs/betting_backtest/measure.yaml`の「計測の後に値を変えない」という注記は、ADR-043・044で固定した方策と補正・推定の値に限るよう、ADR-051で書き直した）
+- `configs/pl_evaluation/measure.yaml`と`configs/betting_backtest/measure.yaml`の`test_years`（`configs/betting_backtest/measure.yaml`の「計測の後に値を変えない」という注記の対象は、ADR-043・044が計測の前に固定した値で、`test_years`と`pl_variant`は含まない）
 - `configs/betting_backtest/measure.yaml`と`configs/pl_training/final.yaml`の運用既定が`all_columns`（44列）のままであり、それを固定して確かめるテスト（`src/tests/integration/test_pl_variant_configs.py`など）とREADMEの最終学習・バックテストの節が一致すること。列の群ごとのvariant（`without_post_position`など）を翌年以降の評価に残すかも決める（残すと評価の時間が延びる）
 - `configs/pl_training/final.yaml`の`valid_year`
 - 上の値の年を書いた先頭のコメント（`configs/pl_evaluation/measure.yaml`の「test 2016-2025」、`configs/pl_training/final.yaml`の「train 2006-2024 ... 2025」）
@@ -227,16 +252,19 @@ uv run python src/main.py --retrieve --mode=historical-odds
 - datamart、PL評価、バックテスト、推定器、最終モデルの出力先。
 - 評価のtest年、推定器の`target_year`、最終モデルのvalid年、前年との成績・回収率・95%区間・`method`・`α`・`β`の比較。
 - 切替日、切り戻しの有無と理由、前年の版で運用した開催日、当日の常駐CLIの起動結果。
-- ADR-051の切替の夜は、マージ前の運用のcheckoutのコミット（`git rev-parse HEAD`）。
-- 2027年向けの初回は、44列のdatamartの構築のCPU時間・ピークcommit（測れなかったときは「未計測」）。
+- 作り直しの前に最新のmainを取り込む前と、切替の前と後の、運用のcheckoutのコミット（`git rev-parse HEAD`）。
+- 2027年向けの作り直しは、44列のdatamartの構築のCPU時間・ピークcommit（測れなかったときは「未計測」）。
 
 ## 版の履歴
 
-運用した版を、切替のたびに1行ずつ足す。前の行は消さない。最後の行が運用中の版である。1行目は2026-11-21に確認した版で、固定snapshotのIDは学習用datamartの`manifest.json`の`snapshot.snapshot_id`から転記した。切替日は記録が残っていないため未記録とする。次回の切替からは、両方を記録する。
+運用した版を、切替のたびに1行ずつ足す。前の行は消さない。最後の行が運用中の版である。1行目は2026-11-21に確認した版で、固定snapshotのIDは学習用datamartの`manifest.json`の`snapshot.snapshot_id`から転記した。切替日は記録が残っていないため未記録とする。2行目からは、両方を記録する。
+
+2行目は、ADR-051の44列への臨時の作り直し（#130）の版である。運用のcheckoutは2026-12-21に`83fb809`から`ffc3954`へ更新し、3成果物は2026-12-23に切り替えた。評価・バックテストと各段階の計測は[計算済みの列の追加の試行](experiments/pl-added-columns.md)の「運用の成果物の作り直し」に記録した。1行目の版へ戻すときは「36列の版へ戻すとき」に従う。
 
 | 固定snapshot ID | 切替日 | 学習用datamart | datamart manifest SHA-256 | PLモデル | PLモデル manifest SHA-256 | 推定器 | 推定器 manifest SHA-256 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `098ce3f4b5d7480282269218d80cef05` | 未記録 | `output/reference-datamart-2006-2025` | `dc37514732fdb653ce9ed3a6e836a0f6f120a5613a905c5574d43cdc0f4b51b9` | `output/pl-final-model-2006-2025-r3` | `89656d49140504993c57695f320a83068e73e020cefb37f37ee9a55e6a2a2aee` | `output/ev-betting-estimator-2026-final` | `f87671a43af31fe373c4115f84a8aed6430443b68351adbde291f5aeabf3efa3` |
+| `098ce3f4b5d7480282269218d80cef05` | 2026-12-23 | `output/reference-datamart-2006-2025-added-columns` | `be94e8aafc807ca54242acf503500a344f8545b920c95052d2c63a208deaf669` | `output/pl-final-model-2006-2025-r4` | `a002f78192d2ab8a8920d94ca5a3594b5db060591175d24e52390cc29c762f5b` | `output/ev-betting-estimator-2026-r2` | `73cb082c7ad5d8d57d779551bef1634c7439cc207229ac492e113291e6f76be9` |
 
 ## 前年の版で運用した開催日
 
