@@ -104,6 +104,29 @@ ADR-026がルート設定のフォルダー名をconfigsへ変更し、src/tests
 環境確認テストは既存のsrc/tests/test_project_environment.pyに置く。
 全件の分類と対応は[設定・テスト移行記録](docs/refactoring-pr21-configs-tests.md)に記録する。
 
+### パッケージ間のimportの向き
+
+| パッケージ | importしてよいパッケージ |
+| --- | --- |
+| `domain` | なし |
+| `configuration` | なし |
+| `data` | `configuration`、`domain` |
+| `jra_van_retriever` | `configuration`、`domain` |
+| `make_features` | `configuration`、`data` |
+| `make_datamart` | `data`、`make_features` |
+| `models` | `configuration`、`data`、`make_features` |
+| `cli` | `configuration`、`data`、`domain`、`jra_van_retriever`、`make_datamart`、`make_features`、`models` |
+| `main` | `cli` |
+
+同じパッケージの中のimportは対象外とする。`tests`はどのパッケージからもimportしてはならず、
+`src/tests/`自身は検査の対象外とする。`typer`をimportしてよいのは`cli`と`main`だけとする。
+関数の中と`TYPE_CHECKING`の中のimportにも、同じ一覧を適用する。
+
+[ADR-057](docs/decisions/ADR-057-enforce-import-directions-between-packages.md)と
+`src/tests/integration/test_import_directions.py`がこの規則を定めて強制する。向きまたは`src/`直下の
+パッケージを加える変更では、ADR-057のAmendment、ここにある表、テストの一覧を同じPRで更新し、循環を加えない。
+パッケージの内側の境界は`docs/rules/architecture.md`に残す。
+
 ## 設定管理
 
 `configs/data.toml`、`jvlink.toml`、`features.toml`のキー・値・相対パス値は変更しない。
