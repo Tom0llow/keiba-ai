@@ -33,7 +33,7 @@ from data.loader.race_version import (
     read_race_version,
 )
 from data.loader.reference_input import read_reference_workouts, read_reference_year
-from data.storage.directory_publisher import publish_directory
+from data.storage.directory_publisher import publish_directory, require_new_output
 from domain.race_key import RaceKey
 from jra_van_retriever.contracts.odds import PREDICTION_SPECS
 from make_datamart.tables.reference import (
@@ -109,7 +109,7 @@ def datamart_build_reference(
     """Calculate every reference feature once in time order and publish yearly Parquet."""
     started = perf_counter()
     try:
-        _check_new_output(output_path)
+        require_new_output(output_path)
         config = load_reference_datamart_config(
             config_dir, config_name=config_name, overrides=overrides or ()
         )
@@ -209,7 +209,7 @@ def datamart_build_reference_prediction(
     started = perf_counter()
     target = race_datetime.date()
     try:
-        _check_new_output(output_path)
+        require_new_output(output_path)
         _check_outside(output_path, processed_root)
         pinned = _pinned_source(
             reference_datamart, reference_datamart_manifest_sha256, target, features_config
@@ -336,7 +336,7 @@ def datamart_build_reference_prediction_live(
             raise ValueError(
                 f"--deadline-seconds must be from 1 through {_SALES_CLOSE_AFTER_FREEZE_SECONDS}"
             )
-        _check_new_output(output_path)
+        require_new_output(output_path)
         _check_outside(output_path, processed_root)
         pinned = _pinned_source(
             reference_datamart, reference_datamart_manifest_sha256, target, features_config
@@ -402,7 +402,7 @@ def datamart_build_reference_prediction_live(
                 "deadline_seconds": deadline_seconds,
             },
         )
-        _check_new_output(output_path)
+        require_new_output(output_path)
         output_path.mkdir()
         freshness = builder.freshness()
         typer.echo(
@@ -894,13 +894,6 @@ def _source_binding(
         "label_usable_through": through.isoformat(),
         "provenance_source_sha256": source_sha256,
     }
-
-
-def _check_new_output(output_path: Path) -> None:
-    if output_path.exists() or output_path.is_symlink():
-        raise ValueError("output must be a new non-symbolic-link path")
-    if not output_path.parent.is_dir():
-        raise ValueError("output parent directory must already exist")
 
 
 def _check_outside(output_path: Path, processed_root: Path) -> None:

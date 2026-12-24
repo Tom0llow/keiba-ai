@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING, Annotated, cast
@@ -14,8 +14,6 @@ if TYPE_CHECKING:
 
     from data.loader.fixed_snapshot import PublicationReader
     from models.experiments.final_odds_evaluation import FinalOddsEvaluationSettings
-
-type _Identity = Callable[[Mapping[str, object]], str]
 
 
 def model_evaluate_final_odds(
@@ -31,9 +29,9 @@ def model_evaluate_final_odds(
     from configuration.final_odds_evaluation import load_final_odds_evaluation_config
     from data.loader.fixed_snapshot import FixedSnapshot
     from data.saver.write_json import write_json
-    from data.storage.directory_publisher import publish_directory
+    from data.storage.directory_publisher import publish_directory, require_new_output
     from make_features.real_market import KEY_COLUMNS
-    from make_features.reference_raw import race_identity
+    from make_features.reference_raw import distinct_rows, rows_by_race
     from make_features.reference_rules import REFERENCE_BASES
     from models.experiments.final_odds_evaluation import FinalOddsRaceSubset, evaluate_final_odds
     from models.experiments.provenance import experiment_provenance
@@ -59,10 +57,7 @@ def model_evaluate_final_odds(
 
     started = perf_counter()
     try:
-        if output_path.exists() or output_path.is_symlink():
-            raise ValueError("output must be a new non-symbolic-link path")
-        if not output_path.parent.is_dir():
-            raise ValueError("output parent directory must already exist")
+        require_new_output(output_path)
         config = load_final_odds_evaluation_config(
             config_dir, config_name=config_name, overrides=overrides or ()
         )
@@ -79,19 +74,17 @@ def model_evaluate_final_odds(
         venues = cast(list[str], REFERENCE_BASES["venues"])
         first_year, last_year = settings.train_start_year, settings.test_years[-1]
         start, end = f"{first_year}0101", f"{last_year}1231"
-        ra_by_race = _by_race(
-            snapshot.read_period(RA_TABLE, columns=RA_COLUMNS, start=start, end=end, venues=venues),
-            race_identity,
+        ra_by_race = rows_by_race(
+            snapshot.read_period(RA_TABLE, columns=RA_COLUMNS, start=start, end=end, venues=venues)
         )
-        hr_by_race = _by_race(
-            snapshot.read_period(HR_TABLE, columns=HR_COLUMNS, start=start, end=end, venues=venues),
-            race_identity,
+        hr_by_race = rows_by_race(
+            snapshot.read_period(HR_TABLE, columns=HR_COLUMNS, start=start, end=end, venues=venues)
         )
         _progress("read_races", started, races=len(ra_by_race), payout_races=len(hr_by_race))
         classification = classify_nl_ra_race_rows(
             [
                 rows[0]
-                for rows in (_distinct(rows) for rows in ra_by_race.values())
+                for rows in (distinct_rows(rows) for rows in ra_by_race.values())
                 if len(rows) == 1
             ]
         )
@@ -122,8 +115,8 @@ def model_evaluate_final_odds(
                     freezes[race_id] = race_freeze(race_id, ra_by_race[race_id])
                 except ObservationHold:
                     continue  # build_race_observations records the same race hold
-            o1_rows = _publications(o1, "o1", year, freezes, started, race_identity)
-            o2_rows = _publications(o2, "o2", year, freezes, started, race_identity)
+            o1_rows = _publications(o1, "o1", year, freezes, started)
+            o2_rows = _publications(o2, "o2", year, freezes, started)
             observations.extend(
                 build_race_observations(
                     race_id,
@@ -182,33 +175,15 @@ def _settings(config: Mapping[str, object]) -> FinalOddsEvaluationSettings:
     )
 
 
-def _by_race(
-    rows: Sequence[dict[str, object]], identity: _Identity
-) -> dict[str, list[dict[str, object]]]:
-    """Group rows by their complete race key; a malformed key fails the run."""
-    grouped: dict[str, list[dict[str, object]]] = {}
-    for row in rows:
-        grouped.setdefault(identity(row), []).append(row)
-    return grouped
-
-
-def _distinct(rows: Sequence[dict[str, object]]) -> list[dict[str, object]]:
-    """Return rows with identical copies counted once, as ``race_freeze`` does."""
-    unique: dict[tuple[tuple[str, object], ...], dict[str, object]] = {}
-    for row in rows:
-        unique.setdefault(tuple(sorted(row.items())), row)
-    return list(unique.values())
-
-
 def _publications(
     reader: PublicationReader,
     name: str,
     year: int,
     freezes: Mapping[str, datetime],
     started: float,
-    identity: _Identity,
 ) -> dict[str, list[dict[str, object]]]:
     """Read one year's selected publication rows in two passes, grouped by race."""
+    from make_features.reference_raw import rows_by_race
     from models.serialization.final_odds_observations import select_publication_pairs
 
     scan_started = perf_counter()
@@ -230,7 +205,7 @@ def _publications(
         rows=len(rows),
         read_seconds=round(perf_counter() - read_started, 1),
     )
-    return _by_race(rows, identity)
+    return rows_by_race(rows)
 
 
 def _summary(output_path: Path, races: int, report: Mapping[str, object], started: float) -> str:

@@ -39,6 +39,7 @@ from make_datamart.tables.reference import (
     read_reference_datamart_label_usable_through,
     read_reference_datamart_manifest,
     read_reference_prediction_features,
+    reference_calculation_parameters,
 )
 from make_features import market_characteristics, opponent_pagerank
 from make_features.catalog.loader import load_feature_definitions
@@ -1526,6 +1527,35 @@ def test_partial_readers_pin_the_labeled_datamart_manifest(tmp_path: Path) -> No
     prediction, prediction_digest, _ = _write_prediction(tmp_path / "p")
     with pytest.raises(ValueError, match=r"fields|format"):
         read_reference_datamart_manifest(prediction, expected_manifest_sha256=prediction_digest)
+
+
+def test_calculation_parameters_come_from_a_written_manifest(tmp_path: Path) -> None:
+    path, digest, builder = _write(tmp_path)
+    manifest = read_reference_datamart_manifest(path, expected_manifest_sha256=digest)
+    assert closed_numeric_columns(reference_calculation_parameters(manifest)) == builder.columns
+
+
+@pytest.mark.parametrize("missing", ["contract", "settings", "parameters", "calculation"])
+@pytest.mark.parametrize("change", ["remove", "not_an_object"])
+def test_calculation_parameters_reject_an_incomplete_manifest(missing: str, change: str) -> None:
+    calculation: dict[str, object] = {"value": 1}
+    parameters: dict[str, object] = {"calculation": calculation}
+    settings: dict[str, object] = {"parameters": parameters}
+    contract: dict[str, object] = {"settings": settings}
+    manifest: dict[str, object] = {"contract": contract}
+    assert reference_calculation_parameters(manifest) == {"value": 1}
+    owner = {
+        "contract": manifest,
+        "settings": contract,
+        "parameters": settings,
+        "calculation": parameters,
+    }[missing]
+    if change == "remove":
+        del owner[missing]
+    else:
+        owner[missing] = ["calculation"]
+    with pytest.raises(ValueError, match="no reference calculation contract"):
+        reference_calculation_parameters(manifest)
 
 
 def _train(tmp_path: Path, raw: dict[str, object]) -> tuple[Path, Path, str]:

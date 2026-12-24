@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Sequence
 from datetime import datetime
 from math import isnan
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from data.loader.file_hash import file_sha256
 from data.loader.read_json import read_json
 from make_features.contracts.observations import HistoricalRace
 from models.dataset.builder import FeatureGenerationResult, build_features
@@ -17,12 +17,6 @@ from models.dataset.schema import FeatureSchema
 from models.serialization.inputs import parse_feature_inputs
 from models.serialization.projection import parse_label_sources
 from models.serialization.real_market import SnapshotResultLabel
-
-
-def file_sha256(path: Path) -> str:
-    """Hash a file without loading a large artifact into memory."""
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def read_experiment_input(

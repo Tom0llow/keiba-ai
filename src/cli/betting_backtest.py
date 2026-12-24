@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from models.experiments.betting_backtest import BettingBacktestSettings
     from models.serialization.final_odds_observations import HitObservation
 
-type _Identity = Callable[[Mapping[str, object]], str]
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _SNAPSHOT_ID = re.compile(r"[A-Za-z0-9_-]+")
 _COMMAND = "model backtest-betting"
@@ -39,9 +38,9 @@ def model_backtest_betting(
     from data.loader.read_parquet import read_parquet
     from data.saver.write_json import write_json
     from data.saver.write_parquet import write_parquet
-    from data.storage.directory_publisher import publish_directory
+    from data.storage.directory_publisher import publish_directory, require_new_output
     from make_datamart.tables.reference import read_reference_datamart_target_holds
-    from make_features.reference_raw import race_identity
+    from make_features.reference_raw import race_identity, rows_by_race
     from make_features.reference_rules import REFERENCE_BASES
     from models.experiments.betting_backtest import (
         GradedRaceInput,
@@ -66,10 +65,7 @@ def model_backtest_betting(
 
     started = perf_counter()
     try:
-        if output_path.exists() or output_path.is_symlink():
-            raise ValueError("output must be a new non-symbolic-link path")
-        if not output_path.parent.is_dir():
-            raise ValueError("output parent directory must already exist")
+        require_new_output(output_path)
         config = load_betting_backtest_config(
             config_dir, config_name=config_name, overrides=overrides or ()
         )
@@ -143,7 +139,7 @@ def model_backtest_betting(
             race_id for race_id in graded_ids if int(race_id[:4]) in settings.test_years
         )
         wanted = set(test_graded)
-        se_by_race = _by_race(
+        se_by_race = rows_by_race(
             [
                 row
                 for row in snapshot.read_period(
@@ -154,8 +150,7 @@ def model_backtest_betting(
                     venues=venues,
                 )
                 if race_identity(row) in wanted
-            ],
-            race_identity,
+            ]
         )
         _progress("read_se", started, graded_test_races=len(test_graded))
         backtest = run_betting_backtest(
@@ -227,7 +222,7 @@ def model_fit_betting_estimator(
     from configuration.betting_backtest import validate_betting_backtest_config
     from data.loader.fixed_snapshot import FixedSnapshot
     from data.loader.read_parquet import read_parquet
-    from data.storage.directory_publisher import publish_directory
+    from data.storage.directory_publisher import publish_directory, require_new_output
     from models.artifacts.betting_estimator import (
         read_betting_estimator,
         require_storable_width_bands,
@@ -243,10 +238,7 @@ def model_fit_betting_estimator(
 
     started = perf_counter()
     try:
-        if output_path.exists() or output_path.is_symlink():
-            raise ValueError("output must be a new non-symbolic-link path")
-        if not output_path.parent.is_dir():
-            raise ValueError("output parent directory must already exist")
+        require_new_output(output_path)
         if _HEX64.fullmatch(backtest_report_sha256) is None:
             raise ValueError("--backtest-report-sha256 must be 64 lowercase hex digits")
         _reject_output_inside(
@@ -508,24 +500,6 @@ def _target_hold_stages(held: Sequence[Mapping[str, object]]) -> dict[str, str]:
     return stages
 
 
-def _by_race(
-    rows: Sequence[dict[str, object]], identity: _Identity
-) -> dict[str, list[dict[str, object]]]:
-    """Group rows by their complete race key; a malformed key fails the run."""
-    grouped: dict[str, list[dict[str, object]]] = {}
-    for row in rows:
-        grouped.setdefault(identity(row), []).append(row)
-    return grouped
-
-
-def _distinct(rows: Sequence[dict[str, object]]) -> list[dict[str, object]]:
-    """Return rows with identical copies counted once, as ``race_freeze`` does."""
-    unique: dict[tuple[tuple[str, object], ...], dict[str, object]] = {}
-    for row in rows:
-        unique.setdefault(tuple(sorted(row.items())), row)
-    return list(unique.values())
-
-
 @dataclass(frozen=True)
 class _Training:
     """Hold the rows and hit observations that fit the place corrections."""
@@ -554,7 +528,7 @@ def _read_training(
     ``graded_o1_years``. O1 is read per year in ADR-042's two passes.
     """
     from make_features.real_market import KEY_COLUMNS
-    from make_features.reference_raw import race_identity
+    from make_features.reference_raw import distinct_rows, rows_by_race
     from make_features.reference_rules import REFERENCE_BASES
     from models.serialization.final_odds_observations import (
         HR_COLUMNS,
@@ -574,16 +548,18 @@ def _read_training(
 
     venues = cast(list[str], REFERENCE_BASES["venues"])
     start, end = f"{first_year}0101", f"{last_year}1231"
-    ra_by_race = _by_race(
-        snapshot.read_period(RA_TABLE, columns=RA_COLUMNS, start=start, end=end, venues=venues),
-        race_identity,
+    ra_by_race = rows_by_race(
+        snapshot.read_period(RA_TABLE, columns=RA_COLUMNS, start=start, end=end, venues=venues)
     )
-    hr_by_race = _by_race(
-        snapshot.read_period(HR_TABLE, columns=HR_COLUMNS, start=start, end=end, venues=venues),
-        race_identity,
+    hr_by_race = rows_by_race(
+        snapshot.read_period(HR_TABLE, columns=HR_COLUMNS, start=start, end=end, venues=venues)
     )
     graded_ids = classify_nl_ra_race_rows(
-        [rows[0] for rows in (_distinct(rows) for rows in ra_by_race.values()) if len(rows) == 1]
+        [
+            rows[0]
+            for rows in (distinct_rows(rows) for rows in ra_by_race.values())
+            if len(rows) == 1
+        ]
     ).subsets[JRA_FLAT_GRADED_STAKES_V1]
     _progress("read_races", started, races=len(ra_by_race), graded_races=len(graded_ids))
     o1 = snapshot.publication_reader(
@@ -599,7 +575,7 @@ def _read_training(
                 freezes[race_id] = race_freeze(race_id, ra_by_race[race_id])
             except ObservationHold:
                 continue  # the race has no freeze; it gives no hits and is held if graded
-        o1_rows = _publications(o1, year, freezes, started, race_identity)
+        o1_rows = _publications(o1, year, freezes, started)
         for race_id in race_ids:
             observations = build_race_observations(
                 race_id,
@@ -623,9 +599,9 @@ def _publications(
     year: int,
     freezes: Mapping[str, datetime],
     started: float,
-    identity: _Identity,
 ) -> dict[str, list[dict[str, object]]]:
     """Read one year's selected O1 rows in ADR-042's two passes, grouped by race."""
+    from make_features.reference_raw import rows_by_race
     from models.serialization.final_odds_observations import select_publication_pairs
 
     scan_started = perf_counter()
@@ -647,7 +623,7 @@ def _publications(
         rows=len(rows),
         read_seconds=round(perf_counter() - read_started, 1),
     )
-    return _by_race(rows, identity)
+    return rows_by_race(rows)
 
 
 def _summary(output_path: Path, graded: int, report: Mapping[str, object], started: float) -> str:

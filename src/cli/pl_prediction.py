@@ -92,6 +92,7 @@ def model_predict_pl_live(
     """
     # Keep NumPy, Arrow, LightGBM and the model modules out of imports and CLI help.
     from data.loader.fixed_snapshot import FixedSnapshot
+    from data.storage.directory_publisher import require_new_output
     from models.artifacts.pl_model import read_pl_model
     from models.experiments.provenance import experiment_provenance
 
@@ -103,7 +104,7 @@ def model_predict_pl_live(
             raise ValueError("--poll-interval-seconds must be a positive integer")
         if _HEX64.fullmatch(pl_model_manifest_sha256) is None:
             raise ValueError("--pl-model-manifest-sha256 must be 64 lowercase hex digits")
-        _check_new_output(output_path)
+        require_new_output(output_path)
         _check_apart(output_path, features_root, processed_root)
         model = read_pl_model(pl_model, expected_manifest_sha256=pl_model_manifest_sha256)
         snapshot = FixedSnapshot(processed_root, snapshot_id=snapshot_id)
@@ -113,7 +114,7 @@ def model_predict_pl_live(
         if targets:
             model.require_prediction_after(min(target.freeze_at for target in targets))
         provenance = experiment_provenance()
-        _check_new_output(output_path)
+        require_new_output(output_path)
         output_path.mkdir()
         for outcome in startup:
             _emit(outcome)
@@ -447,13 +448,6 @@ def _snapshot_mismatch(value: object, pinned: Mapping[str, object]) -> str | Non
     return None
 
 
-def _check_new_output(output_path: Path) -> None:
-    if output_path.exists() or output_path.is_symlink():
-        raise ValueError("output must be a new non-symbolic-link path")
-    if not output_path.parent.is_dir():
-        raise ValueError("output parent directory must already exist")
-
-
 def _check_apart(
     output_path: Path,
     features_root: Path,
@@ -582,6 +576,7 @@ def model_propose_bets_live(
     # Keep NumPy, Arrow, LightGBM and the model modules out of imports and CLI help.
     import data.loader.race_version  # noqa: F401  (load Arrow before the first race)
     from data.loader.fixed_snapshot import FixedSnapshot
+    from data.storage.directory_publisher import require_new_output
     from models.artifacts.betting_estimator import read_betting_estimator
     from models.artifacts.pl_model import read_pl_model
     from models.betting.purchase_ledger import parse_ledger
@@ -599,7 +594,7 @@ def model_propose_bets_live(
         ):
             if _HEX64.fullmatch(value) is None:
                 raise ValueError(f"{name} must be 64 lowercase hex digits")
-        _check_new_output(output_path)
+        require_new_output(output_path)
         _check_apart(output_path, predictions_root, processed_root, option="--predictions-root")
         _check_apart(output_path, features_root, processed_root)
         _check_ledger(ledger_path, output_path, predictions_root, features_root, processed_root)
@@ -619,7 +614,7 @@ def model_propose_bets_live(
         targets, startup, graded_starts = plan_race_day(snapshot, target_day)
         pinned = snapshot.manifest()
         provenance = experiment_provenance()
-        _check_new_output(output_path)
+        require_new_output(output_path)
         output_path.mkdir()
         for item in startup:
             # Startup lines are only out-of-scope races and card holds.

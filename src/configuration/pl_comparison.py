@@ -11,6 +11,8 @@ from typing import cast
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
+from configuration.value_checks import require_integer
+
 _KEYS = {
     "evaluation_path",
     "pl_report_sha256",
@@ -80,20 +82,13 @@ def _bootstrap(value: object) -> None:
     """Reject invalid paired-bootstrap parameters."""
     if not isinstance(value, dict) or set(value) != _BOOTSTRAP_KEYS:
         raise ValueError("bootstrap must contain resamples, seed and confidence")
-    if _integer(value["resamples"], "bootstrap.resamples") < 1:
+    if require_integer(value["resamples"], "bootstrap.resamples") < 1:
         raise ValueError("bootstrap.resamples must be a positive integer")
-    if _integer(value["seed"], "bootstrap.seed") < 0:
+    if require_integer(value["seed"], "bootstrap.seed") < 0:
         raise ValueError("bootstrap.seed must be a non-negative integer")
     confidence = _number(value["confidence"], "bootstrap.confidence")
     if not 0.0 < confidence < 1.0:
         raise ValueError("bootstrap.confidence must be between zero and one")
-
-
-def _integer(value: object, name: str) -> int:
-    """Return an integer external value without accepting booleans."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} must be an integer")
-    return value
 
 
 def _number(value: object, name: str) -> float:

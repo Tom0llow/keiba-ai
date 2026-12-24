@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from itertools import pairwise
-from math import isfinite
 from pathlib import Path
 from typing import cast
 
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
+
+from configuration.value_checks import require_integer, require_numbers, require_year
 
 _KEYS = {
     "processed_root",
@@ -48,67 +49,43 @@ def load_final_odds_evaluation_config(
         not isinstance(snapshot_id, str) or re.fullmatch(r"[A-Za-z0-9_-]+", snapshot_id) is None
     ):
         raise ValueError("snapshot_id must be null or a snapshot directory name")
-    train_start_year = _year(values["train_start_year"], "train_start_year")
+    train_start_year = require_year(values["train_start_year"], "train_start_year")
     test_years = values["test_years"]
     if not isinstance(test_years, list) or not test_years:
         raise ValueError("test_years must be a nonempty list")
-    years = [_year(year, "test_years") for year in test_years]
+    years = [require_year(year, "test_years") for year in test_years]
     if any(left >= right for left, right in pairwise(years)):
         raise ValueError("test_years must be strictly increasing")
     if years[0] <= train_start_year:
         raise ValueError("every test year must be after train_start_year")
-    if _integer(values["max_publication_age_seconds"], "max_publication_age_seconds") < 1:
+    if require_integer(values["max_publication_age_seconds"], "max_publication_age_seconds") < 1:
         raise ValueError("max_publication_age_seconds must be a positive integer")
     bands = values["bands"]
     if not isinstance(bands, dict) or set(bands) != _BET_TYPES:
         raise ValueError("bands must contain exactly win, place_low, place_mid and quinella")
     for name, edges in bands.items():
-        numbers = _numbers(edges, f"bands.{name}")
+        numbers = require_numbers(edges, f"bands.{name}")
         if not numbers or any(left >= right for left, right in pairwise(numbers)):
             raise ValueError(f"bands.{name} must be nonempty and strictly increasing")
         if numbers[0] < 1.0:
             raise ValueError(f"bands.{name} must start at 1.0 or higher")
-    quantiles = _numbers(values["quantiles"], "quantiles")
+    quantiles = require_numbers(values["quantiles"], "quantiles")
     if not quantiles or any(left >= right for left, right in pairwise(quantiles)):
         raise ValueError("quantiles must be nonempty and strictly increasing")
     if quantiles[0] < 0.0 or quantiles[-1] > 1.0:
         raise ValueError("quantiles must be between zero and one")
-    if _integer(values["min_hits"], "min_hits") < 1:
+    if require_integer(values["min_hits"], "min_hits") < 1:
         raise ValueError("min_hits must be a positive integer")
-    if _integer(values["graded_shrinkage_k"], "graded_shrinkage_k") < 0:
+    if require_integer(values["graded_shrinkage_k"], "graded_shrinkage_k") < 0:
         raise ValueError("graded_shrinkage_k must be a non-negative integer")
     bootstrap = values["bootstrap"]
     if not isinstance(bootstrap, dict) or set(bootstrap) != _BOOTSTRAP_KEYS:
         raise ValueError("bootstrap must contain resamples, seed and confidence")
-    if _integer(bootstrap["resamples"], "bootstrap.resamples") < 1:
+    if require_integer(bootstrap["resamples"], "bootstrap.resamples") < 1:
         raise ValueError("bootstrap.resamples must be a positive integer")
-    if _integer(bootstrap["seed"], "bootstrap.seed") < 0:
+    if require_integer(bootstrap["seed"], "bootstrap.seed") < 0:
         raise ValueError("bootstrap.seed must be a non-negative integer")
-    (confidence,) = _numbers([bootstrap["confidence"]], "bootstrap.confidence")
+    (confidence,) = require_numbers([bootstrap["confidence"]], "bootstrap.confidence")
     if not 0.0 < confidence < 1.0:
         raise ValueError("bootstrap.confidence must be between zero and one")
     return values
-
-
-def _integer(value: object, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} must be an integer")
-    return value
-
-
-def _year(value: object, name: str) -> int:
-    year = _integer(value, name)
-    if not 1000 <= year <= 9999:
-        raise ValueError(f"{name} must contain four-digit years")
-    return year
-
-
-def _numbers(value: object, name: str) -> list[float]:
-    if not isinstance(value, list):
-        raise ValueError(f"{name} must be a list of numbers")
-    result: list[float] = []
-    for item in value:
-        if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(item):
-            raise ValueError(f"{name} must contain finite numbers")
-        result.append(float(item))
-    return result

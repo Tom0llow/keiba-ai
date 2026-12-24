@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from configuration.experiments import ExperimentConfig
+from data.loader.file_hash import file_sha256
 from data.loader.read_json import read_json
 from data.saver.write_json import write_json
 from models.dataset.availability import FeatureGenerationError
@@ -20,7 +21,6 @@ from models.evaluation.walk_forward import make_chronological_holdout
 from models.experiments.inputs import (
     chronological_times,
     dataset_summary,
-    file_sha256,
     read_experiment_input,
     select_prediction_rows,
 )
