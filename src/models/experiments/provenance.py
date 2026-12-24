@@ -7,7 +7,7 @@ import platform
 from importlib.metadata import version
 from pathlib import Path
 
-from models.experiments.inputs import file_sha256
+from data.loader.file_hash import file_sha256
 
 
 def experiment_provenance() -> dict[str, object]:
