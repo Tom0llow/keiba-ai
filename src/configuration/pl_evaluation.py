@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from itertools import pairwise
-from math import isfinite
 from pathlib import Path
 from typing import cast
 
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
+
+from configuration.value_checks import require_integer, require_numbers
 
 _KEYS = {
     "datamart_path",
@@ -53,12 +54,12 @@ def load_pl_evaluation_config(
     digest = values["datamart_manifest_sha256"]
     if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
         raise ValueError("datamart_manifest_sha256 must be a lowercase SHA-256 hex digest")
-    _integer(values["train_start_year"], "train_start_year")
+    require_integer(values["train_start_year"], "train_start_year")
     test_years = values["test_years"]
     if not isinstance(test_years, list) or not test_years:
         raise ValueError("test_years must be a nonempty list")
     for year in test_years:
-        _integer(year, "test_years")
+        require_integer(year, "test_years")
     if any(left >= right for left, right in pairwise(test_years)):
         raise ValueError("test_years must be strictly increasing")
     _variants(values["variants"])
@@ -66,19 +67,19 @@ def load_pl_evaluation_config(
     if not isinstance(lightgbm, dict) or any(not isinstance(key, str) for key in lightgbm):
         raise ValueError("lightgbm must be a mapping with string keys")
     for name in ("num_boost_round", "early_stopping_rounds", "probability_chunk_races"):
-        if _integer(values[name], name) < 1:
+        if require_integer(values[name], name) < 1:
             raise ValueError(f"{name} must be a positive integer")
-    bounds = _numbers(values["temperature_bounds"], "temperature_bounds")
+    bounds = require_numbers(values["temperature_bounds"], "temperature_bounds")
     if len(bounds) != 2 or not 0.0 < bounds[0] < bounds[1]:
         raise ValueError("temperature_bounds must be two increasing positive numbers")
     bootstrap = values["bootstrap"]
     if not isinstance(bootstrap, dict) or set(bootstrap) != _BOOTSTRAP_KEYS:
         raise ValueError("bootstrap must contain resamples, seed and confidence")
-    if _integer(bootstrap["resamples"], "bootstrap.resamples") < 1:
+    if require_integer(bootstrap["resamples"], "bootstrap.resamples") < 1:
         raise ValueError("bootstrap.resamples must be a positive integer")
-    if _integer(bootstrap["seed"], "bootstrap.seed") < 0:
+    if require_integer(bootstrap["seed"], "bootstrap.seed") < 0:
         raise ValueError("bootstrap.seed must be a non-negative integer")
-    (confidence,) = _numbers([bootstrap["confidence"]], "bootstrap.confidence")
+    (confidence,) = require_numbers([bootstrap["confidence"]], "bootstrap.confidence")
     if not 0.0 < confidence < 1.0:
         raise ValueError("bootstrap.confidence must be between zero and one")
     probability_bands = _bands(values["probability_bands"], "probability_bands")
@@ -89,25 +90,8 @@ def load_pl_evaluation_config(
     return values
 
 
-def _integer(value: object, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} must be an integer")
-    return value
-
-
-def _numbers(value: object, name: str) -> list[float]:
-    if not isinstance(value, list):
-        raise ValueError(f"{name} must be a list of numbers")
-    result: list[float] = []
-    for item in value:
-        if isinstance(item, bool) or not isinstance(item, (int, float)) or not isfinite(item):
-            raise ValueError(f"{name} must contain finite numbers")
-        result.append(float(item))
-    return result
-
-
 def _bands(value: object, name: str) -> list[float]:
-    bands = _numbers(value, name)
+    bands = require_numbers(value, name)
     if len(bands) < 2 or any(left >= right for left, right in pairwise(bands)):
         raise ValueError(f"{name} must contain at least two strictly increasing values")
     return bands

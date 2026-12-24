@@ -133,6 +133,7 @@ ADR-026がルート設定のフォルダー名をconfigsへ変更し、src/tests
 `configuration/loader.py`だけがTOMLを物理読込し、ファイルと解析エラーをそのまま返す。
 `path_resolver.py`は非空の文字列、ホーム展開、設定ファイルの親からの相対パス、絶対パスを扱う。
 `data_paths.py`は共有のraw SQLite、processed、JVLink runtimeの必須パスを検証してDataPathsを作る。
+`value_checks.py`は、評価・比較・バックテストのHydra設定が共有する整数・4桁の年・有限の数値のリストの検査を持つ。
 
 `jra_van_retriever/config/profiles.py`はJVLinkConfig/JVLinkProfile/HistoricalOddsBatchと
 TOMLからの変換、`validation.py`は取得固有の値と期間・DataSpec・モードの検証を所有する。
