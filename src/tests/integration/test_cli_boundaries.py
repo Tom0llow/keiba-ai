@@ -11,22 +11,18 @@ import typer
 
 from cli.json_io import exit_input_error, parse_json_inputs, read_json_object
 
+CLI_DIRECTORY = Path(__file__).resolve().parents[2] / "cli"
+# Exclude only modules that several CLIs share by design; every other module is a functional CLI.
+FUNCTIONAL_CLI_MODULES = tuple(
+    path.stem
+    for path in sorted(CLI_DIRECTORY.glob("*.py"))
+    if path.stem not in {"__init__", "json_io", "options"}
+)
+
 
 @pytest.mark.parametrize(
     "module",
-    [
-        "jra_van_retriever",
-        "preprocessor",
-        "make_features",
-        "make_datamart",
-        "models",
-        "reference_datamart",
-        "pl_evaluation",
-        "pl_training",
-        "pl_prediction",
-        "betting_backtest",
-        "purchase_ledger",
-    ],
+    FUNCTIONAL_CLI_MODULES,
 )
 def test_functional_cli_import_does_not_load_sibling_clis_or_start_application(module: str) -> None:
     script = """
@@ -35,13 +31,19 @@ import sys
 
 name = sys.argv[1]
 importlib.import_module("cli." + name)
-siblings = {"jra_van_retriever", "preprocessor", "make_features", "make_datamart", "models", "reference_datamart", "pl_evaluation", "pl_training", "pl_prediction", "betting_backtest", "purchase_ledger"} - {name}
-assert not {"cli." + sibling for sibling in siblings} & sys.modules.keys()
+loaded = sorted({"cli." + sibling for sibling in sys.argv[2:]} & sys.modules.keys())
+assert not loaded, f"cli.{name} must not load other functional CLI modules: {loaded}"
 assert "main" not in sys.modules
 assert "lightgbm" not in sys.modules
 """
     result = subprocess.run(
-        [sys.executable, "-c", script, module],
+        [
+            sys.executable,
+            "-c",
+            script,
+            module,
+            *(sibling for sibling in FUNCTIONAL_CLI_MODULES if sibling != module),
+        ],
         cwd=Path(__file__).resolve().parents[3] / "src",
         capture_output=True,
         text=True,
@@ -49,6 +51,19 @@ assert "lightgbm" not in sys.modules
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == ""
+
+
+def test_functional_cli_modules_include_known_modules() -> None:
+    assert {
+        "models",
+        "experiment_tracking",
+        "final_odds_evaluation",
+        "model_projection",
+        "pl_comparison",
+        "real_market",
+        "reference_input",
+    }.issubset(FUNCTIONAL_CLI_MODULES)
+    assert not {"__init__", "json_io", "options"}.intersection(FUNCTIONAL_CLI_MODULES)
 
 
 @pytest.mark.parametrize("error_type", [TypeError, ValueError])
