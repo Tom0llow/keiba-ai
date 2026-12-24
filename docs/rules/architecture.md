@@ -58,6 +58,10 @@ establishes its module and packaging boundary. Each module should own one
 coherent responsibility and have a name that describes that responsibility.
 
 - Keep imports acyclic and free of runtime work.
+- ADR-057 lists the allowed import directions between top-level packages, and
+  `src/tests/integration/test_import_directions.py` enforces them, including imports inside
+  functions and `TYPE_CHECKING` blocks. To add a direction or a top-level package, amend
+  ADR-057, the `ARCHITECTURE.md` table, and the test in the same PR.
 - Higher-level orchestration may depend on lower-level calculations; lower-level
   code must not import an entry point merely to share behavior.
 - Pass important dependencies explicitly instead of constructing hidden global
