@@ -278,3 +278,4 @@ CLIと`models/betting/`などの新しいモジュールを削除すれば戻せ
 | 2026-11-17 | Accepted（Amendment 1） | ADR-044が決定1・3・4・8・9を選択した経路について改めた（人間の承認、#92） |
 | 2026-12-01 | Accepted | [ADR-053](ADR-053-add-joint-kelly-sizing-to-betting-backtests.md)が、独立の方策を維持したまま、バックテストの金額配分に同時ケリーを任意の計測として加えた（#123） |
 | 2026-12-20 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)（人間の決定）が閉じた数値列に8列を加え、決定1の`all_columns`は44列の運用の既定を指す。このADRの36列の計測の入力は、同じ列・同じ順の`without_added_columns`である。方策・補正の値は変わらない（#83） |
+| 2026-12-25 | Accepted | [ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)が、着順別の確率モデルと確定オッズの予測を使う新しい経路の買い方を定めた。このADRの方策（単勝・複勝）と計測は変えない（#143） |

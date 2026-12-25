@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Closes #67、Refs #57・#35・#36・#37
 - Supersedes: N/A
-- Superseded by: N/A（決定6の「その年の固定したPLモデル」は、[ADR-048](ADR-048-rebuild-and-retrain-once-a-year-after-the-last-race-day.md)の決定7が「その開催日に結び付いたPLモデル」に改めた）。[ADR-049](ADR-049-handle-race-day-start-time-changes.md)（置き換えなし。評価での時点のずれの扱いを加えるのみ）
+- Superseded by: N/A（決定6の「その年の固定したPLモデル」は、[ADR-048](ADR-048-rebuild-and-retrain-once-a-year-after-the-last-race-day.md)の決定7が「その開催日に結び付いたPLモデル」に改めた）。[ADR-049](ADR-049-handle-race-day-start-time-changes.md)（置き換えなし。評価での時点のずれの扱いを加えるのみ）。[ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)（決定1の3連複の除外と決定7の接続の制限を、同ADRの経路には適用しない）
 
 ---
 
@@ -205,3 +205,4 @@ ADR-047の評価のために消さずに残す。払戻は次の`latest`で取�
 | 2026-11-20 | Accepted | 人間が成果物・対象の券種・評価の範囲を決め、GATE 1でfreezeのオッズの選び方・補正・評価・蓄積の目標を承認した（#67） |
 | 2026-11-21 | Accepted | ADR-048の決定7が、決定6の「その年の固定したPLモデル」を「その開催日に結び付いたPLモデル」に改めた（年1回の切替・前年の版での運用・臨時の作り直しで、同じ年に複数のモデルがありうるため。#55） |
 | 2026-11-25 | Accepted | ADR-049が、繰下げのあったレースで特徴量・PL確率（変更前の予定のfreeze）とワイド・馬単のオッズ（確定の`HassoTime`−300秒のfreeze）の時点が繰下げの幅だけずれることを、評価の実装の要件とした（#108） |
+| 2026-12-25 | Accepted | [ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)の経路は、予測した確定オッズを使ってワイドと3連複を買い目に含めるため、決定1の3連複の除外と決定7の接続の制限を適用しない。馬単の扱い、当日オッズの蓄積、ゲートA・Bの評価は変えない（人間の承認、#143） |

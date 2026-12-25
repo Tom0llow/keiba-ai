@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Refs #49、#57、#83、#86
 - Supersedes: N/A
-- Superseded by: N/A（決定6は、#83の8列について[ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)が例外とした）
+- Superseded by: N/A（決定6は、#83の8列について[ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)が例外とした。[ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)の経路には、決定2・3・6を適用しない）
 
 ---
 
@@ -203,3 +203,4 @@ seedだけの差が改善案の差と同じ大きさだったため（#83の試�
 | 2026-12-06 | Accepted | 人間が2026-12-05に決めた段階3の評価期間（test 2021〜2025年）、2026年での確認、seed 0と1、Stage A・Bの基準を記録した |
 | 2026-12-09 | Accepted | Amendment 1: 同じtest 2021〜2025年の結果を見て候補を決めた比較を「探索的Stage A」とし、2026年のStage Bだけで採否を決める規則を追加（#84、#49、#127） |
 | 2026-12-20 | Accepted | 人間が、#83の8列をこの手順（Stage A・B）を経ずに運用の既定（44列の`all_columns`）にすると決めた（[ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の決定4・5。このADRの決定6の例外）。ADR-051の後、2027年向けの作り直しで行う2026年のStage Bは、基準も候補も44列で行う（ADR-051の決定8。Stage Aは36列で行った） |
+| 2026-12-25 | Accepted | 人が、[ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)の経路（着順別の確率モデルと確定オッズの予測）を、この手順の例外にすると決めた。Stage A・Bへの合格を買い目の提示の条件にせず、2026年の確認はADR-061の決定3で行う。ほかの改善案の手順は変えない（#142、#143） |

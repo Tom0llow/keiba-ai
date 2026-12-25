@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Closes #81、Refs #57・#36・#56・#78・#82
 - Supersedes: N/A（ADR-042のRollbackの「保存された成果物はない」は、このADRで成果物を保存するため当てはまらなくなる）
-- Superseded by: N/A（決定4の最後の項・待ちと保留の理由、決定5のformat_version・`decision.outcome`・stdoutのキーは[ADR-046](ADR-046-record-actual-purchases-and-cap-proposals-by-them.md)が改めた）
+- Superseded by: N/A（決定4の最後の項・待ちと保留の理由、決定5のformat_version・`decision.outcome`・stdoutのキーは[ADR-046](ADR-046-record-actual-purchases-and-cap-proposals-by-them.md)が改めた。提示額0円の決定は、新しい経路には[ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)により適用しない）
 
 ---
 
@@ -208,3 +208,4 @@ Reason not selected: 人間が単勝・複勝だけを選んだ。
 | 2026-11-18 | Accepted | ADR-046が実購入額の台帳による上限と`ev_race_proposal` format_version 2で決定4・5の一部を改めた（人間の承認、#56） |
 | 2026-11-26 | Accepted | [ADR-051](ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)の決定6が、決定4の起動の検査に、推定器の`sources.pl_evaluation.variant`とPLモデルの`features.variant`の一致を加えた。違えば`--output`を作らずに終了する（#83） |
 | 2026-12-01 | Accepted | [ADR-053](ADR-053-add-joint-kelly-sizing-to-betting-backtests.md)が、`joint`のreportを`model fit-betting-estimator`が拒否し、当日の購入案を独立の方策に限定することを加えた（#123） |
+| 2026-12-25 | Accepted | [ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)が、新しい経路では確認の状態とともに規則どおりの金額を提示すると決めた。このADRの経路は、#142の当日の予測が置き換えるまで、平地重賞だけに提示額0円と参考額を記録する（人間の承認、#143） |
