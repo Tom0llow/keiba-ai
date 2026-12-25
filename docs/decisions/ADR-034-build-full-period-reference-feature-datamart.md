@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Refs #33
 - Supersedes: ADR-029のlabel_sources必須と読込時の再監査、ADR-030の読込時の再計算のうち、参考datamartの経路の部分のみ
-- Superseded by: N/A
+- Superseded by: ADR-058（組立ての置き場所のみ）
 
 ---
 

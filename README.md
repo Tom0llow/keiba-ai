@@ -22,7 +22,7 @@ src/
 │  └─ storage/                  # snapshot生成・構造・CURRENT・原子的公開
 ├─ jra_van_retriever/            # 取得とロック・台帳・復旧
 ├─ make_features/               # 特徴量契約・生成・監査・テーブル
-├─ make_datamart/                # 純粋結合・検証・保存契約
+├─ make_datamart/                # 純粋結合・参考datamartの組立て・検証・保存契約
 ├─ models/                      # dataset・ranking・training・backends・evaluation・artifacts・experiments・probability
 ├─ domain/                      # 共有RaceKey
 └─ tests/

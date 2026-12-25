@@ -24,7 +24,7 @@ selected_columns:
   - history_volume_and_missingness__past_observed_start_count
 ```
 
-コード上の[数値列解決器](../src/models/dataset/calculated.py)が承認するexact列だけを使える。
+コード上の[数値列解決器](../src/make_features/calculation_contract.py)が承認するexact列だけを使える。
 全21群に代表数値列を用意するが、自動採用は行わない。群名と列名は`__`で結び、
 許可したlag系列だけを正整数かつ`lag_count`以下として解決する。先頭ゼロのlag、任意列、
 当該結果、文字列・真偽値を拒否し、カテゴリ符号化は行わない。
