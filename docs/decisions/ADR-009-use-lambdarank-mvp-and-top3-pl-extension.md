@@ -153,3 +153,4 @@ MVPでは確率も購入案も得られず、確率推定に関するREQ-03の�
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-10-06 | Accepted | LambdaRankによるランキングMVPとtop-3 PLによる確率モデルへの拡張を選定し、ADR-004を交代 |
+| 2026-12-25 | Accepted | [ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)の経路は、人の決定による例外として、馬連・ワイド・3連複を券種ごとの検証の前から確認の状態とともに提示し、評価の対象を中央の平地の8頭以上へ広げる。モデルの選定と、ほかの経路の規則は変えない（#143） |

@@ -187,3 +187,4 @@ Reason not selected: 人間が確認時刻を選んだ。
 | --- | --- | --- |
 | 2026-11-18 | Accepted | GATE 1で人間が記録の方法・確認時刻・年間の範囲を決めた |
 | 2026-11-25 | Accepted | ADR-049が、繰上げの印があるレースの購入案の保留を加えた（予測がないため`prediction_not_published`で保留する）。要求時刻を出馬表の発走時刻から決める規則は変えない |
+| 2026-12-25 | Accepted | [ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)の経路は、合計が年の残りを超えるレースを縮めずに見送る（決定3の年の残りへの縮小を使わない）。台帳の形式、記録のCLI、レースと年の残りの数え方、今の購入案は変えない（人間の承認、#143） |
