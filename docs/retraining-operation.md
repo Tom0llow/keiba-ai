@@ -12,13 +12,14 @@
 
 - datamartの全期間再構築は約2.6〜3.1時間、ピークcommitは約8 GBである。
 - PL評価は、2 variantのときに約20分だった。[ADR-051](decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)で7 variantにしたため、約1時間かかる（試行の実測で約59分・ピークcommit約4 GB、[計算済みの列の追加の試行](experiments/pl-added-columns.md)）。購入方策のバックテストは約7分、推定器の作成は約3〜3.5分（いずれも2 variantの評価結果での実測）、最終学習は約2分である。7 variantの評価結果でも、バックテストは約3分、推定器の作成は約3分、ピークcommitはどちらも約3.5 GBだった（試行の実測）。
+- MLflowへの記録（手順7）は、44列の版の評価（7 variant）が約6秒、バックテストが約3秒だった。
 - 最終開催日より前からhistorical-oddsを進めておく。race-day-oddsまたは開催日の常駐CLIと、datamartの構築を重ねない。
 
 ## 2027年向けの作り直しでの注意（ADR-051）
 
 閉じた数値列に8列を加えて`all_columns`（44列）を運用の既定にした変更（[ADR-051](decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)）は、2026-12-21にmainへマージした。運用のcheckoutは同じ日に更新し、3成果物は2026-12-23に44列の版へ切り替えた（ADR-051 Amendment 1、「版の履歴」の2行目）。2027年向けの作り直しは、運用のcheckoutで、下の「手順」のとおりに行う。ADR-051のための別のcheckoutは要らない。
 
-- 前年の記録には、44列の評価`output/pl-evaluation-2016-2025-r2`、バックテスト`output/ev-betting-backtest-2016-2025-r5`、推定器`output/ev-betting-estimator-2026-r2`を使う（[運用の成果物の作り直し](experiments/pl-added-columns.md)）。切替の前の運用の記録（`output/pl-evaluation-2016-2025-graded-final3`など）の`all_columns`は、元の36列である。
+- 前年の記録には、44列の評価`output/pl-evaluation-2016-2025-r2`、バックテスト`output/ev-betting-backtest-2016-2025-r5`、推定器`output/ev-betting-estimator-2026-r2`を使う（[運用の成果物の作り直し](experiments/pl-added-columns.md)）。切替の前の運用の記録（`output/pl-evaluation-2016-2025-graded-final3`など）の`all_columns`は、元の36列である。44列の評価とバックテストは、2026-12-25に手順7と同じコマンドでMLflowへ記録した。
 - 2027年向けの切替から切り戻すときは、「版の履歴」の2行目の版へ戻す。この版も44列なので、ADR-051の前のコードへは戻さない。
 
 ## 手順
@@ -137,6 +138,22 @@ uv run python src/main.py model train-pl `
 (Get-FileHash output/pl-final-model-2006-2026/manifest.json -Algorithm SHA256).Hash.ToLower()
 ```
 
+### 7. 評価とバックテストをMLflowに記録する
+
+手順6が成功した後に、手順3の評価と手順4のバックテストを、前年の版と並べて比べられるようにローカルのMLflowへ記録する（[ADR-050](decisions/ADR-050-record-evaluation-and-backtest-reports-in-mlflow.md) Amendment 1）。`-r2`などでやり直したときは、切替に使う版の出力を指定する。
+
+```powershell
+uv run python src/main.py model track-report --report-dir output/pl-evaluation-2016-2026
+uv run python src/main.py model track-report --report-dir output/ev-betting-backtest-2016-2026
+```
+
+- どちらも終了コード0で終わり、評価は`tracked: experiment=pl-evaluation`（`children`は評価のvariantの数）、バックテストは`tracked: experiment=betting-backtest`で始まる行を出すことを確かめる。記録済みのreportには、何もせずに`already recorded`を出す。
+- この手順は切替の条件ではない。出力ディレクトリを読むだけなので、「切替の前の確認」や切替を待たせず、切替の後に行ってもよい。失敗したとき（終了コード1、Ctrl+Cで止めたときは130。作ったrunは`FAILED`になる）も切替を止めず、原因を直してから同じコマンドで記録し直す。
+- 記録した後に作り直したときは、切替に使う版も記録する。前の版のrunは残してよい。出力ディレクトリの名前が付くのは、評価の親runとバックテストのrunだけである。評価の指標を持つ子runの名前は、どの版でもvariantの名前なので、親runで版を区別する。
+- 正本は出力ディレクトリとそのSHA-256で、MLflowはそこから作り直せる派生の索引である。「切替の前の確認」で前年の記録と並べる値は、MLflowではなく正本で確かめる。評価とバックテストの値は`report.json`、推定器の`method`・`α`・`β`は推定器の`manifest.json`にある（バックテストの`report.json`にある係数は、test年ごとに当てはめた別の値である）。PLモデルと推定器はMLflowに登録しない（[ADR-038](decisions/ADR-038-train-and-persist-the-final-top3-pl-model.md)の決定6）。
+- 2026年のStage Bの2つの評価は、[段の追加スコアの比較](experiments/pl-stage-offsets.md)の「2026年のStage B」のコマンドで記録する。variant同士の比較のreportは、`model track-report`では記録できない（#121）。
+- UIの起動は[README](../README.md)の「評価とバックテストの結果をMLflowに記録する」に従う。runのtagに出力ディレクトリの絶対パスが入るので、MLflowの内容は外へ共有しない。
+
 ## 段階3の候補の確認（Stage B）
 
 2027年向けの作り直しでは、手順6が成功した後に、ADR-054のStage B（ADR-056の2出力`first_stage_offset`、Issue #129）を`stage_offsets_stage_b` profileで行う。手順、コマンド、判定は[段の追加スコアの比較](experiments/pl-stage-offsets.md)の「2026年のStage B」に従う。
@@ -242,6 +259,7 @@ uv run python src/main.py --retrieve --mode=historical-odds
 
 - 年の途中に行うときは、新しい版へ切り替えるまで、今のdatamart、PLモデル、推定器で運用を続ける（購入案の常駐CLIも起動する）。切り戻しも今の3つへ戻す。
 - 臨時の作り直しの手順2〜6は、当日の運用に使うcheckoutと環境とは別のcheckout・環境（変更のブランチのworktreeなど）で行う。`data/`と`output/`はgitの対象外で、取得の設定（`configs/data.toml`）はデータのパスをcheckoutからの相対パスで決める。そのため、手順1の取得とsnapshotの固定は当日の運用のcheckoutで行う。別のcheckoutでは、`processed_root`・`--processed-root`・`datamart_path`・`pl_evaluation_path`・`--backtest`・`--pl-evaluation`・`--output`に、運用のcheckoutの`data/processed`と`output/`の下を絶対パス（`C:/.../data/processed`のように`/`で区切る）で指定する。`Get-FileHash`のパスも、同じ絶対パスにする。成果物を別のcheckoutの中に置かない（worktreeを消すと中の成果物も消える）。年明けと同じ年の範囲なので、出力名は運用中の成果物と重なる。各CLIは既存の出力先を拒否するため、出力名の末尾に`-r2`・`-r3`のように版の番号を付ける（まだ使っていない次の番号を選ぶ。例: 運用中の`output/pl-final-model-2006-2026`に対して`output/pl-final-model-2006-2026-r2`）。計算契約・閉じた数値列・特徴量の定義を変えたcheckoutでは、特徴量の常駐CLIが今の学習用datamartを拒否する。LightGBMを更新した環境では、前の版のPLモデルを読めない（学習時のLightGBMのversionとの違いで拒否する）。当日の運用のcheckoutと環境は、切替の夜まで前のコードと依存のままにする。切替の夜にコード・依存と3成果物を一緒に替え、切り戻しは両方を戻す。
+- 手順7の記録は、運用のcheckoutを作業ディレクトリにして行う。`model track-report`は、記録先を作業ディレクトリの`output/`の下に限るためである。運用のcheckoutの前のコードがreportを拒否するときは、切替でコードを替えた後に記録する。
 - LightGBMの更新の後は、前の版のPLモデルで当日に残した特徴量を採点できない。ADR-047の評価のための後からの採点は、更新の前に済ませるか、前のLightGBMの環境で行う。
 - 年明けの作り直しの中での欠損の枝の照合による拒否は、手順6に従う。
 
@@ -251,6 +269,7 @@ uv run python src/main.py --retrieve --mode=historical-odds
 - 各CLIのstdoutの要約、`Get-FileHash`で照合したSHA-256、使用した`--override`。
 - datamart、PL評価、バックテスト、推定器、最終モデルの出力先。
 - 評価のtest年、推定器の`target_year`、最終モデルのvalid年、前年との成績・回収率・95%区間・`method`・`α`・`β`の比較。
+- 手順7の`tracked`または`already recorded`の行。記録に失敗したか、後に回したときは、その理由と、後で記録した日。
 - 切替日、切り戻しの有無と理由、前年の版で運用した開催日、当日の常駐CLIの起動結果。
 - 作り直しの前に最新のmainを取り込む前と、切替の前と後の、運用のcheckoutのコミット（`git rev-parse HEAD`）。
 - 2027年向けの作り直しは、44列のdatamartの構築のCPU時間・ピークcommit（測れなかったときは「未計測」）。

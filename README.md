@@ -871,10 +871,11 @@ uv run python src/main.py model fit-betting-estimator `
 `model track-report`は、公開済みの`model evaluate-pl`または`model backtest-betting`の出力ディレクトリの`report.json`を読み、
 ローカルのMLflowにrunとして記録する（[ADR-050](docs/decisions/ADR-050-record-evaluation-and-backtest-reports-in-mlflow.md)）。
 設定・datamart・variantの違いによる結果を、MLflowのUIで並べて比べるために使う。出力ディレクトリが正本で、MLflowは派生の索引である。
+年1回の作り直しでは、[年次の再学習手順](docs/retraining-operation.md)の手順7で、その年の評価とバックテストを記録する。
 
 ```powershell
-uv run python src/main.py model track-report --report-dir output/pl-evaluation-2016-2025-graded-final3
-uv run python src/main.py model track-report --report-dir output/ev-betting-estimates-2016-2025-r6
+uv run python src/main.py model track-report --report-dir output/pl-evaluation-2016-2025-r2
+uv run python src/main.py model track-report --report-dir output/ev-betting-backtest-2016-2025-r5
 uv run mlflow ui --backend-store-uri sqlite:///output/mlflow/mlflow.db
 ```
 
