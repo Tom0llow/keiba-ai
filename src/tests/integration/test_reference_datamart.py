@@ -33,6 +33,13 @@ from jra_van_retriever.acquisition.setting_xml import JVLinkSettingBuilder
 from jra_van_retriever.config.profiles import JVLinkProfile, RaceDayOddsProfile
 from jra_van_retriever.workflows.race_day_odds import RaceDayOddsRetriever
 from main import app
+from make_datamart.reference_builder import (
+    MARKET_NOT_OBSERVED_AFTER_FREEZE,
+    PreparedTargets,
+    ReferenceDatamartBuilder,
+    ReferenceYearOutput,
+    label_free_target_cards,
+)
 from make_datamart.tables.reference import (
     ReferenceDatamartWriter,
     read_reference_datamart,
@@ -42,6 +49,7 @@ from make_datamart.tables.reference import (
     reference_calculation_parameters,
 )
 from make_features import market_characteristics, opponent_pagerank
+from make_features.calculation_contract import NumericColumn, closed_numeric_columns
 from make_features.catalog.loader import load_feature_definitions
 from make_features.catalog.registry import FeatureRegistry, create_feature_registry
 from make_features.contracts.observations import Coverage, ObservationInput, ReferenceEvidence
@@ -64,15 +72,7 @@ from make_features.reference_raw import (
     result_boundary,
 )
 from make_features.reference_snapshot import CARD_MAPPING_MISMATCH, reference_pedigree
-from models.dataset.calculated import NumericColumn, closed_numeric_columns
 from models.serialization.reference import prepare_reference_payload
-from models.serialization.reference_datamart import (
-    MARKET_NOT_OBSERVED_AFTER_FREEZE,
-    PreparedTargets,
-    ReferenceDatamartBuilder,
-    ReferenceYearOutput,
-    label_free_target_cards,
-)
 from tests.closed_column_fixtures import ORIGINAL_CLOSED_COLUMNS
 from tests.reference_fixtures import (
     RICH_TARGET_DAYS,
@@ -379,7 +379,7 @@ def test_card_evidence_usable_after_freeze_fails_the_whole_build() -> None:
         return original(replace(source, card=replace(source.card, evidence=shifted)), **kwargs)  # type: ignore[arg-type]
 
     with (
-        patch("models.serialization.reference_datamart.shared_context", late_card),
+        patch("make_datamart.reference_builder.shared_context", late_card),
         pytest.raises(ChronologicalInvariantError, match="card"),
     ):
         _build(rich_raw_input())
@@ -552,7 +552,7 @@ def test_a_datamart_with_the_original_36_column_contract_is_rejected(tmp_path: P
     def original(settings: dict[str, object]) -> tuple[NumericColumn, ...]:
         return closed_numeric_columns(settings)[: len(ORIGINAL_CLOSED_COLUMNS)]
 
-    with patch("models.serialization.reference_datamart.closed_numeric_columns", original):
+    with patch("make_datamart.reference_builder.closed_numeric_columns", original):
         path, _, legacy = _write(tmp_path)
     assert tuple(column.name for column in legacy.columns) == ORIGINAL_CLOSED_COLUMNS
     current = closed_numeric_columns(legacy.settings)
@@ -1813,7 +1813,7 @@ def _with_coverage(change: Callable[[tuple[Coverage, ...]], tuple[Coverage, ...]
     def patched(source: ObservationInput, **kwargs: object) -> object:
         return original(replace(source, coverage=change(source.coverage)), **kwargs)  # type: ignore[arg-type]
 
-    return patch("models.serialization.reference_datamart.shared_context", patched)
+    return patch("make_datamart.reference_builder.shared_context", patched)
 
 
 def _replace_kind(
@@ -1987,7 +1987,7 @@ def test_pedigree_evidence_usable_after_freeze_fails_the_whole_build() -> None:
         return replace(pedigree, evidence=shifted)
 
     with (
-        patch("models.serialization.reference_datamart.reference_pedigree", late),
+        patch("make_datamart.reference_builder.reference_pedigree", late),
         pytest.raises(ChronologicalInvariantError, match="pedigree"),
     ):
         _build(rich_raw_input())

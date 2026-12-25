@@ -10,7 +10,7 @@ from typing import cast
 
 from omegaconf import OmegaConf
 
-from models.dataset.calculated import closed_numeric_columns
+from make_features.calculation_contract import closed_numeric_columns
 from models.experiments.pl_evaluation import PLVariant
 from models.experiments.pl_training import variant_columns
 from tests.closed_column_fixtures import ADDED_CLOSED_COLUMNS, ORIGINAL_CLOSED_COLUMNS

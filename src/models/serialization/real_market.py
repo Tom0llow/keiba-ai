@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import cast
 
+from make_features.calculation_contract import CalculationContract
 from make_features.real_market import (
     JST,
     KEY_COLUMNS,
@@ -26,7 +27,6 @@ from make_features.real_market import (
     validate_races,
     win_quotes,
 )
-from models.dataset.calculated import CalculationContract
 from models.dataset.rows import FeatureInput
 from models.dataset.schema import FeatureSchema
 

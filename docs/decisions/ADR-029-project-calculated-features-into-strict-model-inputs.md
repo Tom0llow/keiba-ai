@@ -4,7 +4,7 @@
 - Date: 2026-10-23
 - Decision Owners: Repository maintainers
 - Supersedes: N/A
-- Superseded by: ADR-034（参考datamartの経路でのlabel_sources必須と読込時の再監査のみ。prepared JSONの経路は継続）
+- Superseded by: ADR-034（参考datamartの経路でのlabel_sources必須と読込時の再監査のみ。prepared JSONの経路は継続）、ADR-058（閉じた数値列一覧と計算契約の所有者のみ）
 
 ## Context
 

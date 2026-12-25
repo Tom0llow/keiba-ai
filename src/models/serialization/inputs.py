@@ -7,6 +7,7 @@ from datetime import datetime
 from math import isfinite
 from typing import cast
 
+from make_features.calculation_contract import CalculationContract
 from make_features.catalog.registry import FeatureRegistry, create_feature_registry
 from make_features.contracts.observations import Evidence
 from make_features.contracts.types import FeatureDefinition
@@ -20,7 +21,6 @@ from make_features.serialization.observations import (
 )
 from make_features.serialization.outputs import feature_audit_payload
 from make_features.validation.observations import validate_evidence_version, validate_parameters
-from models.dataset.calculated import CalculationContract
 from models.dataset.rows import FeatureInput, FeatureValue, TimestampInput
 from models.dataset.schema import FeatureSchema
 from models.serialization.real_market import validate_real_market_payload

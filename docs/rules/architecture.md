@@ -22,7 +22,7 @@ src/
 │  └─ storage/                  # Snapshot creation, layout, CURRENT, and atomic publication
 ├─ jra_van_retriever/            # Acquisition, locking, ledger, and recovery
 ├─ make_features/               # Feature contracts, generation, audit, and tables
-├─ make_datamart/                # Pure joins, validation, and persistence contracts
+├─ make_datamart/                # Pure joins, reference datamart assembly, validation, and persistence contracts
 ├─ models/                      # dataset, ranking, training, backends, evaluation, artifacts, market, and betting
 ├─ domain/                      # Shared RaceKey
 └─ tests/
@@ -72,7 +72,8 @@ coherent responsibility and have a name that describes that responsibility.
   experiment orchestration and local MLflow tracking/registry belong to
   `models/experiments/` under ADR-027. Keep existing native model serialization and
   training rules independent of Hydra, MLflow, raw acquisition and CLI.
-- ADR-029 places the closed calculated numeric resolver and semantic contract in models/dataset;
+- ADR-029's closed calculated numeric resolver and semantic contract belong to
+  `make_features/calculation_contract.py` (ADR-058);
   pure projection and separate result-label joining belong to models/serialization/projection.py.
   The experiment layer validates label availability before holdout and prediction boundaries.
   configuration/model_projection.py composes mandatory Hydra settings without business imports.
@@ -92,7 +93,7 @@ coherent responsibility and have a name that describes that responsibility.
   which receives its column list explicitly and never imports `models`. The
   ADR-036 label-free prediction format shares that module, with every format
   difference held in one layout record. Pure build
-  assembly belongs to `models/serialization/reference_datamart.py`; shared
+  assembly belongs to `make_datamart/reference_builder.py` (ADR-058); shared
   chronological history views belong to `make_features/generation/chronological.py`;
   staging and rename publication belong to `data/storage/directory_publisher.py`.
   ADR-037 race-day features prepare the target date once

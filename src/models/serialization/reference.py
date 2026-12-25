@@ -6,6 +6,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import cast
 
+from make_features.calculation_contract import CalculationContract
 from make_features.catalog.registry import FeatureRegistry, create_feature_registry
 from make_features.contracts.observations import Evidence
 from make_features.contracts.types import FeatureDefinition
@@ -15,31 +16,18 @@ from make_features.generation.calculate import (
 )
 from make_features.real_market import canonical_hash, timestamp
 from make_features.reference_raw import normal_result, validate_reference_projections
-from make_features.reference_rules import REFERENCE_IMPLEMENTATION, validate_reference_rules
+from make_features.reference_rules import (
+    REFERENCE_LABEL_ASSURANCE,
+    reference_assurance,
+    validate_reference_rules,
+)
 from make_features.reference_snapshot import normalize_reference_input
 from make_features.serialization.observations import normalized_payload
 from make_features.serialization.outputs import explanatory_payload
 from make_features.validation.observations import validate_evidence_version
-from models.dataset.calculated import CalculationContract
 from models.dataset.rows import FeatureInput
 from models.dataset.schema import FeatureSchema
 from models.serialization.real_market import SnapshotResultLabel
-
-REFERENCE_LABEL_ASSURANCE = "assumed_snapshot_results_revision_time_unverified"
-
-
-def reference_assurance(rules: Mapping[str, object]) -> dict[str, object]:
-    """Describe declared use boundaries without claiming historical clock certification."""
-    return {
-        "implementation": REFERENCE_IMPLEMENTATION,
-        "rules": validate_reference_rules(rules),
-        "received_at": None,
-        "historical_reception_verified": False,
-        "revision_time_verified": False,
-        "target_going": "unknown_preserved_null",
-        "class_mapping": "unknown_preserved_null",
-        "label_boundary_meaning": "declared_usable_after_not_observed_result_clock",
-    }
 
 
 def _calculation_payload(

@@ -96,3 +96,4 @@
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-12-24 | Accepted | パッケージ間のimportの向きを定め、テストで強制することを決定 |
+| 2026-12-24 | Accepted | #64の移動は、[ADR-058](ADR-058-place-reference-datamart-assembly-in-make-datamart.md)で計算契約を`make_features`へ移して行い、許可する向きの表は変えなかった |

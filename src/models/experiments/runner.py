@@ -14,6 +14,7 @@ from configuration.experiments import ExperimentConfig
 from data.loader.file_hash import file_sha256
 from data.loader.read_json import read_json
 from data.saver.write_json import write_json
+from make_features.reference_rules import reference_assurance
 from models.dataset.availability import FeatureGenerationError
 from models.dataset.schema import FeatureSchema
 from models.evaluation.metrics import evaluate_ranking
@@ -34,7 +35,6 @@ from models.ranking.ranker import RankingModel, RankingPrediction
 from models.serialization.outputs import audit_payload, metrics_payload
 from models.serialization.projection import label_known_through, label_manifest
 from models.serialization.real_market import SnapshotResultLabel, market_assurance
-from models.serialization.reference import reference_assurance
 from models.training.train import effective_lambdarank_parameters, train_lambdarank
 
 if TYPE_CHECKING:

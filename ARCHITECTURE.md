@@ -84,7 +84,7 @@ src/
 │  └─ storage/                  # snapshot生成・構造・CURRENT・原子的公開
 ├─ jra_van_retriever/            # 取得とロック・台帳・復旧
 ├─ make_features/               # 特徴量契約・生成・監査・テーブル
-├─ make_datamart/                # 純粋結合・検証・保存契約
+├─ make_datamart/                # 純粋結合・参考datamartの組立て・検証・保存契約
 ├─ models/                      # dataset・ranking・training・backends・evaluation・artifacts・experiments・probability・market・betting
 ├─ domain/                      # 共有RaceKey
 └─ tests/
@@ -278,7 +278,9 @@ ADR-034の参考datamartは、特徴量中間表の結合とは別の種類のda
 | make_features/generation/chronological.py | 開始順の1本の履歴配列、JST日付ごとの接頭辞の見方、基準集合の統計、調教の日付索引、対象ごとの共有context、時点の不変条件。I/Oなし。 |
 | make_features/generation/observations.py | `CalculationContext`の取得口（窓・騎手・調教師・親・調教・基準集合・事前率・日付で共有する値）。既定の実装は対象ごとの参考経路と同じ値を返す。 |
 | make_features/reference_snapshot.py | 対象1レースの正規化`normalize_reference_target`、履歴・血統・ラベルの正規化。既存の`normalize_reference_input`と共有する。出馬表の馬番の順の射影と馬番の対応（`card_entrants`）は、ADR-039の当日の予測と共有する。 |
-| models/serialization/reference_datamart.py | 年ごとに履歴を進め、開催日ごとに対象を計算し、閉じた数値列の全列・群ごとの`available_at`・ラベルへ投影し、manifestの内容を作る。ADR-036の`labeled=False`では、対象日1日について、対象日より前の行だけを履歴とし、対象には出馬表の列だけを渡し、市場の完全性を要求し、ラベルを読まない。ADR-037の`prepare_targets`は対象年を市場の前まで準備し、`PreparedTargets.calculate`が1レースずつ（任意の順序・一部）計算する。市場の完全性は、完全snapshotではfreezeより後の発表、当日の取得では開始時刻がfreeze以上であること（`observed_through`）。ラベルなしの一括の`add_year`も同じ経路を通る。鮮度（`freshness`）を集計する。対象期間の行のまとめ（`target_rows`）と予定（`target_manifest`）を、ADR-039の`label_free_target_cards`（対象日の予定・馬番の対応・出馬表の保留）と共有する。I/Oなし。 |
+| make_features/reference_rules.py | 参考規則の全項目の検証と、その保証区分（`reference_assurance`・`REFERENCE_LABEL_ASSURANCE`）。I/Oなし。 |
+| make_features/calculation_contract.py | 閉じた数値列の一覧（`closed_numeric_columns`）と、計算の設定・版・列の順序をSHA-256で固定する計算契約（`CalculationContract`）。datamart・prepared JSON・モデル入力が共有する（ADR-029、ADR-058）。I/Oなし。 |
+| make_datamart/reference_builder.py | 年ごとに履歴を進め、開催日ごとに対象を計算し、閉じた数値列の全列・群ごとの`available_at`・ラベルへ投影し、manifestの内容を作る。ADR-036の`labeled=False`では、対象日1日について、対象日より前の行だけを履歴とし、対象には出馬表の列だけを渡し、市場の完全性を要求し、ラベルを読まない。ADR-037の`prepare_targets`は対象年を市場の前まで準備し、`PreparedTargets.calculate`が1レースずつ（任意の順序・一部）計算する。市場の完全性は、完全snapshotではfreezeより後の発表、当日の取得では開始時刻がfreeze以上であること（`observed_through`）。ラベルなしの一括の`add_year`も同じ経路を通る。鮮度（`freshness`）を集計する。対象期間の行のまとめ（`target_rows`）と予定（`target_manifest`）を、ADR-039の`label_free_target_cards`（対象日の予定・馬番の対応・出馬表の保留）と共有する。I/Oなし。 |
 | make_datamart/tables/reference.py | 年ごとの`part-0.parquet`・`races.parquet`、`held_races.json`、`manifest.json`の書込みと、hash・schema・時点・ラベルの読込検証。ADR-036のラベルなしの形式`reference_prediction_features`も、形式ごとの違い（ADR-037で形式番号2と必須の`market_source`）を`_Layout`にまとめて同じ検証で書込み・読込む（`read_reference_prediction_features`。取得の開始時刻がfreeze以上であることと、出力のレースが`market_source`の1レースだけであることも検証し、形式番号1は拒否する）。manifestのSHA-256で固定して一部だけ読む読込口（`read_reference_datamart_race_ids`・`read_reference_datamart_manifest`・`read_reference_datamart_label_usable_through`）と、読んだmanifestから計算パラメータを取り出す`reference_calculation_parameters`。読込は検証済みの`held_races.json`の内容（`held`）も返す。21群の再計算はしない。`models`をimportしない。 |
 | data/storage/directory_publisher.py | 出力先が新しいパスで親ディレクトリがあることの検査（`require_new_output`）。出力と同じ親のstagingへ書き、完成後にrenameで公開し、失敗時にstagingを削除する。 |
 | data/loader/fixed_snapshot.py / reference_input.py | 表の事前のhash、年・日付の期間読込、O1/O2のfooterを1年の間使い回す読込口。ADR-042の`publication_reader`は、datasetを1回だけ開き、年ごとに中間発表のキー・区分・`HappyoTime`だけを読む`scan`と、選んだ（レース, `HappyoTime`）の行だけを返す`read_pairs`を持つ。freezeや最新の判断はしない。 |
@@ -313,7 +315,7 @@ modelsのpackage公開名、学習値・既定値、score/rankだけを返す推
 | experiments/report_tracking.py | ADR-050の、PLの評価（v1）とバックテスト（v2）の`report.json`の検査と、親run・variantごとの子runのtags・params・metrics・artifactの組立。PLの評価の段ごとの温度（ADR-055）は`fold/stage_temperature/1`〜`/3`、variantの`score_mode`（ADR-056）は子runのparamとして記録する。I/Oなし。 |
 
 ラベルは1着3/2着2/3着1/他0、gainは0/1/3/7、groupはrace内行数とする。
-旧allow-listはability/historical_oddsを維持する。ADR-029のdataset/calculated.pyが追加の閉じた数値列と計算契約を所有し、
+旧allow-listはability/historical_oddsを維持する。make_features/calculation_contract.py（ADR-029、ADR-058）が追加の閉じた数値列と計算契約を所有し、
 型・単位・生成規則・順序付き列と意味上設定のhashを再検証する。欠損値やNaNを保持し、最終オッズで補完しない。
 RankingModel.save/loadは利用中のAPIとしてNativeModelArtifactへ委譲し、成果物処理を複製しない。
 既存models/predict_model.pyは元からある互換入口として新rankerの2名を再公開する。

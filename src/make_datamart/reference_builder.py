@@ -22,6 +22,11 @@ from itertools import groupby
 from math import isfinite, isnan
 from typing import cast
 
+from make_features.calculation_contract import (
+    CalculationContract,
+    NumericColumn,
+    closed_numeric_columns,
+)
 from make_features.catalog.registry import FeatureRegistry
 from make_features.contracts.observations import (
     CalculatedValues,
@@ -53,7 +58,11 @@ from make_features.reference_raw import (
     validate_reference_projections,
     workout,
 )
-from make_features.reference_rules import validate_reference_rules
+from make_features.reference_rules import (
+    REFERENCE_LABEL_ASSURANCE,
+    reference_assurance,
+    validate_reference_rules,
+)
 from make_features.reference_snapshot import (
     ReferenceTargetSources,
     card_entrants,
@@ -65,8 +74,6 @@ from make_features.reference_snapshot import (
     reference_pedigree,
 )
 from make_features.serialization.observations import normalized_payload
-from models.dataset.calculated import CalculationContract, NumericColumn, closed_numeric_columns
-from models.serialization.reference import REFERENCE_LABEL_ASSURANCE, reference_assurance
 
 type MarketRows = Callable[[date], tuple[Sequence[dict[str, object]], Sequence[dict[str, object]]]]
 _AMBIGUOUS_PEDIGREE = "ambiguous_or_missing_race_row"

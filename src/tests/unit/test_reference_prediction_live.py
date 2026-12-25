@@ -16,7 +16,7 @@ from cli.reference_datamart import (
     run_live_races,
 )
 from data.loader.race_version import RaceVersion
-from models.serialization.reference_datamart import TargetSchedule
+from make_datamart.reference_builder import TargetSchedule
 
 LOG = "ARCHIVE_CAPTURE_LOG"
 START = datetime(2027, 1, 3, 6, 0, tzinfo=UTC)
