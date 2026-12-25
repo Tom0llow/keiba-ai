@@ -81,8 +81,8 @@ def model_compare_pl_variants(
         read_reference_datamart_manifest,
         reference_calculation_parameters,
     )
+    from make_features.calculation_contract import closed_numeric_columns
     from make_features.reference_raw import race_identity
-    from models.dataset.calculated import closed_numeric_columns
     from models.experiments.pl_comparison import (
         PLComparisonSettings,
         VariantComparison,

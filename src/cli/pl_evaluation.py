@@ -35,8 +35,8 @@ def model_evaluate_pl(
         read_reference_datamart_race_ids,
         reference_calculation_parameters,
     )
+    from make_features.calculation_contract import closed_numeric_columns
     from make_features.real_market import MARKET_COLUMN
-    from models.dataset.calculated import closed_numeric_columns
     from models.experiments.pl_evaluation import evaluate_pl
     from models.experiments.provenance import experiment_provenance
     from models.serialization.race_arrays import race_arrays_from_reference_tables

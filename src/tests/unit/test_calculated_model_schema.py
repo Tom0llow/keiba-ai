@@ -12,7 +12,7 @@ import pytest
 from typer.testing import CliRunner
 
 from main import app
-from models.dataset.calculated import (
+from make_features.calculation_contract import (
     CalculationContract,
     closed_numeric_columns,
     resolve_numeric_column,

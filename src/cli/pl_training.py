@@ -32,9 +32,9 @@ def model_train_pl(
         read_reference_datamart_manifest,
         reference_calculation_parameters,
     )
+    from make_features.calculation_contract import closed_numeric_columns
     from make_features.real_market import MARKET_COLUMN
     from models.artifacts.pl_model import read_pl_model, write_pl_model
-    from models.dataset.calculated import closed_numeric_columns
     from models.experiments.pl_evaluation import PLVariant
     from models.experiments.pl_training import (
         PLTrainingSettings,

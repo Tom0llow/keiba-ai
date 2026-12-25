@@ -170,6 +170,7 @@ def plan_race_day(
     card is held, whose grade or track rows differ, or that has fewer than three horses
     is held at once. Only the last of those holds still has a known start.
     """
+    from make_datamart.reference_builder import label_free_target_cards
     from make_features.real_market import KEY_COLUMNS
     from make_features.reference_raw import CARD_RA_COLUMNS, CARD_SE_COLUMNS, race_identity
     from make_features.reference_rules import REFERENCE_BASES
@@ -178,7 +179,6 @@ def plan_race_day(
         JRA_FLAT_GRADED_STAKES_V1,
         classify_nl_ra_race_rows,
     )
-    from models.serialization.reference_datamart import label_free_target_cards
 
     stamp = day.strftime("%Y%m%d")
     venues = cast(list[str], REFERENCE_BASES["venues"])

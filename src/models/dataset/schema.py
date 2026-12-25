@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import cast
 
-from models.dataset.calculated import CalculationContract
+from make_features.calculation_contract import CalculationContract
 from models.dataset.rows import FeatureValueType, MissingValuePolicy
 
 

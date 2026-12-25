@@ -8,6 +8,7 @@ from itertools import chain
 from math import isfinite
 from typing import cast
 
+from make_features.calculation_contract import CalculationContract
 from make_features.catalog.registry import FeatureRegistry
 from make_features.contracts.observations import (
     CalculationDependencyRecord,
@@ -27,7 +28,6 @@ from make_features.validation.observations import (
     validate_evidence_version,
     validate_race,
 )
-from models.dataset.calculated import CalculationContract
 from models.dataset.schema import FeatureSchema
 from models.serialization.real_market import SnapshotResultLabel, parse_snapshot_labels
 from models.serialization.reference import parse_reference_labels

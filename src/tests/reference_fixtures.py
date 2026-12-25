@@ -12,6 +12,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from configuration.reference_input import load_reference_input_config
+from make_datamart.reference_builder import (
+    MarketRows,
+    PreparedTargets,
+    ReferenceDatamartBuilder,
+    ReferenceYearOutput,
+    workout_window,
+)
 from make_features.catalog.registry import FeatureRegistry
 from make_features.real_market import (
     JST,
@@ -34,13 +41,6 @@ from make_features.reference_raw import (
     UM_TABLE,
     WC_COLUMNS,
     WC_TABLE,
-)
-from models.serialization.reference_datamart import (
-    MarketRows,
-    PreparedTargets,
-    ReferenceDatamartBuilder,
-    ReferenceYearOutput,
-    workout_window,
 )
 
 ROOT = Path(__file__).resolve().parents[2]

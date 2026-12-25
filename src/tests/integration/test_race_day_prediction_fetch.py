@@ -796,7 +796,7 @@ def test_an_earlier_start_found_after_the_prediction_fetch_withdraws_nothing(
 
 def test_the_features_live_loop_holds_a_held_race_without_calculating_it() -> None:
     from cli.reference_datamart import FetchLookup, run_live_races
-    from models.serialization.reference_datamart import TargetSchedule
+    from make_datamart.reference_builder import TargetSchedule
 
     jst = timezone(timedelta(hours=9))
     schedule = TargetSchedule(

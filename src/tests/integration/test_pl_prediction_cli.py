@@ -24,6 +24,7 @@ from cli.pl_prediction import PredictionOutcome, _RaceWatcher
 from data.loader.file_hash import file_sha256
 from data.loader.fixed_snapshot import FixedSnapshot
 from main import app
+from make_datamart.reference_builder import ReferenceDatamartBuilder
 from make_datamart.tables.reference import (
     ReferenceDatamartWriter,
     read_reference_prediction_features,
@@ -35,7 +36,6 @@ from models.artifacts.pl_model import PLModel, read_pl_model, write_pl_model
 from models.experiments.pl_evaluation import PLVariant
 from models.experiments.pl_prediction import RaceTarget
 from models.experiments.pl_training import PLTrainingSettings, pl_model_record, train_final_pl
-from models.serialization.reference_datamart import ReferenceDatamartBuilder
 from tests.pl_fixtures import pl_parameters, synthetic_race_arrays
 from tests.reference_fixtures import (
     RICH_TARGET_DAYS,

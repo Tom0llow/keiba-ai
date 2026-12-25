@@ -36,11 +36,20 @@ from data.loader.reference_input import read_reference_workouts, read_reference_
 from data.storage.directory_publisher import publish_directory, require_new_output
 from domain.race_key import RaceKey
 from jra_van_retriever.contracts.odds import PREDICTION_SPECS
+from make_datamart.reference_builder import (
+    MarketRows,
+    PreparedTargets,
+    ReferenceDatamartBuilder,
+    ReferenceYearOutput,
+    TargetSchedule,
+    workout_window,
+)
 from make_datamart.tables.reference import (
     ReferenceDatamartWriter,
     read_reference_datamart_label_usable_through,
     read_reference_datamart_manifest,
 )
+from make_features.calculation_contract import CalculationContract, closed_numeric_columns
 from make_features.catalog.loader import load_feature_definitions
 from make_features.catalog.registry import FeatureRegistry, create_feature_registry
 from make_features.real_market import KEY_COLUMNS
@@ -56,16 +65,7 @@ from make_features.reference_raw import (
 from make_features.reference_rules import validate_reference_rules
 from make_features.reference_snapshot import reference_parameters
 from make_features.serialization.observations import normalized_payload
-from models.dataset.calculated import CalculationContract, closed_numeric_columns
 from models.experiments.provenance import experiment_provenance
-from models.serialization.reference_datamart import (
-    MarketRows,
-    PreparedTargets,
-    ReferenceDatamartBuilder,
-    ReferenceYearOutput,
-    TargetSchedule,
-    workout_window,
-)
 
 _TABLES = (
     "NL_RA_RACE",

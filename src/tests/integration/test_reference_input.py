@@ -15,6 +15,7 @@ from configuration.reference_input import load_reference_input_config
 from data.loader.read_json import read_json
 from data.saver.write_json import write_json
 from main import app
+from make_features.calculation_contract import CalculationContract
 from make_features.catalog.loader import load_feature_definitions
 from make_features.catalog.registry import create_feature_registry
 from make_features.contracts.observations import ReferenceEvidence
@@ -31,7 +32,6 @@ from make_features.serialization.observations import (
     parse_observation_inputs,
 )
 from models.dataset.builder import build_features
-from models.dataset.calculated import CalculationContract
 from models.dataset.schema import FeatureSchema
 from models.evaluation.walk_forward import WalkForwardConfig, make_walk_forward_folds
 from models.experiments.runner import run_experiment
