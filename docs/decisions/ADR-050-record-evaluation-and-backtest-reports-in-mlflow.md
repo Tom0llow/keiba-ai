@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-26
 - Decision Owners: Repository maintainers
-- Related Issues/PRs: Closes #117、Refs #83・#57
+- Related Issues/PRs: Closes #117、Refs #83・#57・#134
 - Supersedes: N/A
 - Superseded by: N/A
 
@@ -55,6 +55,16 @@ PLの評価は約1時間、バックテストは数分かかる。どちらの�
 5. **正本と範囲。** 出力ディレクトリが正本であり、MLflowは出力ディレクトリから作り直せる派生の索引とする。
    `--report-dir`のファイルは読むだけで変えない。Parquetは複製しない。PLのモデル・推定器・当日の成果物はMLflowに
    登録しない（ADR-038の決定6を保つ）。モデルregistryは使わない。年1回の作り直しの手順（ADR-048）は変えない。
+
+### Amendment 1: 年1回の作り直しの手順に記録の段を加える（2026-12-25）
+
+- 2026-12-25に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #134。
+- 決定5の「年1回の作り直しの手順（ADR-048）は変えない」を改める。[年次の再学習手順](../retraining-operation.md)に、最終学習の成功の後に、その年の評価とバックテストを`model track-report`で記録する段（手順7）を加える。
+- 記録は切替の条件にしない。切替の前の確認と切替を待たせず、記録に失敗しても切替を止めない。[ADR-048](ADR-048-rebuild-and-retrain-once-a-year-after-the-last-race-day.md)の決定4（段階の順序）と決定5（同時の切替と切替前の確認）は変えない。
+- このため、Consequencesの「運用の手順は変わらない」とOperational Impactの「年1回の作り直しの手順は変わらない。記録は人が必要なときに実行する」は、当日の運用と、作り直しのほかの記録についてだけ当てはまる。記録を人が実行することは変わらない。
+- 決定1〜4と、決定5の残り（出力ディレクトリが正本で、MLflowは派生の索引であること、モデル・推定器・当日の成果物を登録しないこと）は変えない。
+- 根拠: 評価とバックテストは毎年の成績を比べる基準になるが、手順に記録の段がないと、記録するかどうかが作業者に任される。2026-12-23に切り替えた44列の版は、2026-12-24の時点で記録されていなかった。
+- 基準線は、36列の版ではなく44列の版（`pl-evaluation-2016-2025-r2`と`ev-betting-backtest-2016-2025-r5`）とする。前者の子run `without_added_columns`は、36列の版の評価の`all_columns`と予測が一致する（[計算済みの列の追加の試行](../experiments/pl-added-columns.md)）。
 
 ---
 
@@ -203,7 +213,7 @@ CLIを外しても、ほかのCLIと成果物に影響はない。記録したru
 
 ## Follow-up Actions
 
-- [ ] マージの後、人の確認を得て、基準線として`pl-evaluation-2016-2025-graded-final3`と`ev-betting-estimates-2016-2025-r6`を記録する。
+- [x] マージの後、人の確認を得て、基準線として`pl-evaluation-2016-2025-graded-final3`と`ev-betting-estimates-2016-2025-r6`を記録する。→ この2つは記録せず、2026-12-25に44列の版の`pl-evaluation-2016-2025-r2`と`ev-betting-backtest-2016-2025-r5`を記録した（Amendment 1）。
 
 ---
 
@@ -212,3 +222,4 @@ CLIを外しても、ほかのCLIと成果物に影響はない。記録したru
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-11-26 | Accepted | 人がGATE 1で、事後の取り込みCLIとvariantごとの子runを承認した（#117） |
+| 2026-12-25 | Accepted | Amendment 1: 年1回の作り直しの手順に、評価とバックテストを記録する段を加える。切替の条件にはしない。基準線は44列の版とする（#134） |

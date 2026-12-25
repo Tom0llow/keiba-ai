@@ -277,6 +277,8 @@ mainのコミット`ffc3954`の別のcheckoutで、`measure`と`final`の既定�
 - 評価の`predictions.parquet`は、試行の評価（7 variant、seed 0）と、共通の全列・全2,890,517行で完全に一致した。上の「7 variantの指標」は、
   運用の評価の値でもある。
 - 最終モデルの`model.txt`は、試行の最終モデルとバイト単位で同じだった。上の「最終学習」の表は、運用のモデルの値でもある。
+- 評価とバックテストのreportは、2026-12-25に`model track-report`でローカルのMLflowに記録した（実験`pl-evaluation`の親run 1つとvariantごとの
+  子run 7つ、実験`betting-backtest`のrun 1つ）。
 - この節より前で比べる相手とした「運用のdatamart」「運用の評価」「運用のモデル」などは、切替の前の36列の版（モデルは`output/pl-final-model-2006-2025-r3`）を指す。
 
 切替の前の36列の版と並べた値は次のとおりである。確認のための記録で、加えた列の採否には使わない（ADR-051の決定5）。
