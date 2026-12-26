@@ -1,7 +1,8 @@
 """Build and atomically publish the as-of history datamart (ADR-060).
 
 The rules are fixed in ``make_features.asof_history.contract``; there is nothing to
-tune, so no Hydra config is read.
+tune, so no Hydra config is read. ``--quote-cutoff-minutes`` is not a rule: it simulates a
+late odds feed to evaluate a model, and its output never trains one.
 """
 
 from __future__ import annotations
@@ -26,12 +27,25 @@ def datamart_build_asof(
         datetime, typer.Option("--target-end", formats=["%Y-%m-%d"], help="Last race date.")
     ],
     output_path: Annotated[Path, typer.Option("--output")],
+    quote_cutoff_minutes: Annotated[
+        int,
+        typer.Option(
+            "--quote-cutoff-minutes",
+            help="Ignore odds published later than this before the start. Evaluation only.",
+        ),
+    ] = 5,
 ) -> None:
     """Calculate the stage-model features and labels, and publish yearly Parquet."""
     started = perf_counter()
     try:
         summary = _build(
-            processed_root, snapshot_id, target_start, target_end, output_path, started
+            processed_root,
+            snapshot_id,
+            target_start,
+            target_end,
+            output_path,
+            quote_cutoff_minutes,
+            started,
         )
     except KeyboardInterrupt as exc:
         typer.echo(f"{_COMMAND} failed: interrupted", err=True)
@@ -49,12 +63,17 @@ def _build(
     target_start: datetime,
     target_end: datetime,
     output_path: Path,
+    quote_cutoff_minutes: int,
     started: float,
 ) -> str:
     # Imported here so that importing or helping this CLI loads no calculation module.
     from data.loader.fixed_snapshot import FixedSnapshot
     from data.storage.directory_publisher import publish_directory, require_new_output
-    from make_datamart.asof_builder import AsofDatamartBuilder, validate_target_period
+    from make_datamart.asof_builder import (
+        AsofDatamartBuilder,
+        validate_quote_cutoff,
+        validate_target_period,
+    )
     from make_datamart.tables.asof import AsofDatamartWriter
     from make_features.asof_history import contract, source
     from models.experiments.provenance import experiment_provenance
@@ -64,6 +83,7 @@ def _build(
         raise ValueError("as-of datamart output must stay outside processed_root")
     first, last = target_start.date(), target_end.date()
     validate_target_period(first, last)
+    validate_quote_cutoff(quote_cutoff_minutes)
     snapshot = FixedSnapshot(processed_root, snapshot_id=snapshot_id)
     o1, o2 = "ARCHIVE_O1_ODDS_TANFUKUWAKU", "ARCHIVE_O2_ODDS_UMAREN"
     workout_tables = [spec.table for spec in contract.WORKOUTS]
@@ -106,6 +126,7 @@ def _build(
         unused=source.find_unused_races(race_rows),
         target_start=first,
         target_end=last,
+        quote_cutoff_minutes=quote_cutoff_minutes,
     )
     _progress("base", started)
     win_place = snapshot.publication_reader(

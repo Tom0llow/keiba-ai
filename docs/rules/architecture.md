@@ -113,7 +113,17 @@ coherent responsibility and have a name that describes that responsibility.
   odds publication, and training and race day must both use `calculate_base` and `calculate_race`.
   Assembly belongs to `make_datamart/asof_builder.py` and the file contract, with separate
   feature and label readers, to `make_datamart/tables/asof.py`. Raise the rule version for any
-  change of a value or meaning.
+  change of a value or meaning. The quote cutoff (ADR-060 Amendment 1) is not a rule: it
+  simulates a late odds feed for an evaluation, and no other cutoff than freeze may train a
+  model or feed a race day.
+- ADR-062's stage probability models keep inputs and results in separate types
+  (`models/dataset/stage_arrays.py`); a function that predicts never receives a result. Rows
+  stay in `(race_id, horse_number)` order, because LightGBM samples rows by position. The joint
+  top-three distribution belongs to `models/probability/ordered_top3.py`, and every bet type's
+  probability is a sum over it. One year's fit and prediction belong to
+  `models/experiments/stage_models.py`; the yearly loop reuses `plan_yearly_folds` for the label
+  boundary. `model predict-stages-yearly` never publishes or prints a result or a loss, early
+  stopping included, and `model evaluate-stages` opens the results of `score_years` only.
 - Dataset types, schema, validation, availability and construction have distinct owners.
   Model artifacts belong to `artifacts/native_model.py`, native LightGBM to `backends/`.
   The ADR-038 final PL model artifact belongs to `artifacts/pl_model.py`; like

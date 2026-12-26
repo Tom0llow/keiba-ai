@@ -307,6 +307,7 @@ PL・補正・推定器・当日の常駐CLIは、この出力を読まない。
 | make_datamart/tables/asof.py | 形式`asof_history_datamart`の3つのschemaと、書込み、列単位の検証付きの読込。特徴量とラベルの読込口を分ける。 |
 
 計算はnumpyだけを使い、I/Oを持たない。学習用の構築は、1レースずつ計算できる2つの関数を通す。当日の計算の経路はまだない。
+`--quote-cutoff-minutes`で古い発表だけを使った表は、評価だけに使う（ADR-060 Amendment 1）。
 
 ## モデル
 
@@ -378,6 +379,20 @@ ADR-039の`model predict-pl-live`が、保存したモデルで当日の重賞�
 | experiments/pl_prediction.py | ADR-039の1レースの予測の組立。モデルと特徴量の結び付き・予定・ラベルの境界・馬番の対応・頭数の検査（失敗は理由付きの保留）、馬番の順の行列、確率、`pl_race_prediction`のpayloadとJSON。I/Oなし。 |
 
 testの着順は採点だけに使い、学習・early stopping・温度推定・確率の生成には使わない。
+
+ADR-062の着順別の確率モデルは、ADR-060の入力から1着・2着・3着を順に予測し、1つの同時確率にまとめる。PLの経路とは独立で、運用の成果物と
+当日の常駐CLIはこの出力を読まない。学習した木は保存しない。式・設定・結果は[着順別の確率モデル](docs/stage-probability-models.md)に置く。
+
+| 所有者 | 責務 |
+| --- | --- |
+| dataset/stage_arrays.py / serialization/stage_arrays.py | 入力（特徴量float32・識別・freeze）とラベル（着順・確定オッズ・使えない理由）を分けた配列、予測の配列、datamartの表からの変換と`(race_id, horse_number)`への並べ替え。 |
+| probability/conditional_logit.py | レース内のsoftmax、選ばれた馬の損失、1〜3列の条件付きロジットのNewton法（解が1つに決まらなければ失敗）。numpyだけ、I/Oなし。 |
+| probability/ordered_top3.py | 勝率・2着のスコア・3着のスコアから、1〜3着の同時確率と全券種の確率（`OrderProbabilities`）、勝率・2着以内・3着以内。numpyだけ、I/Oなし。 |
+| backends/lightgbm_stages.py | 出発点のスコアとレース内softmaxの損失による学習、確定オッズの回帰。使う側へ渡すのは木と本数で、早期停止の損失は公開しない（LightGBMの木の内部には残る）。 |
+| experiments/stage_models.py | 1つの購入年の、1着・単勝の確定オッズ・勝率の合成・2着・3着の当てはめと予測。予測の関数は結果を受け取らない。 |
+| experiments/stage_walk_forward.py | 購入年ごとの学習と、学習に使っていない予測の組立て。ラベルの境界は`plan_yearly_folds`を使う。I/Oなし。 |
+| serialization/stage_predictions.py | 形式`stage_yearly_predictions`のschemaとmanifest、読込の検査。着順と損失の列はない。I/Oなし。 |
+| evaluation/stage_metrics.py / experiments/stage_evaluation.py | 1着・2着・3着・馬連・3連複の損失、確率の帯ごとの校正、比較の相手との差の区間、10分前のオッズとの比較、`stage_probability_evaluation`の内容の組立て。I/Oなし。 |
 
 ADR-042の確定オッズの補正の評価経路は、固定snapshotの中間発表（O1・O2）と確定の払戻（`NL_HR_PAY`）から、freezeの時点の
 単勝・複勝・馬連のオッズに対する、的中したときの確定オッズを券種ごとの帯の倍率で予測し、年単位の拡大型foldで評価する。
@@ -458,6 +473,7 @@ CLIは出力先がいずれかの入力と同じファイルを指す場合、�
 ADR-037の`datamart build-reference-prediction-live`も同じモジュールが、同じ検証の後に完全snapshotのRA/SE/HC/WC/UMだけを固定し、対象日を朝に一度だけ準備する。その後、freezeの早い順に`--poll-interval-seconds`ごとにレース別のversionを`read_race_version`で読み、同じ`capture_id`の0B41・0B42がともに`archived`で開始がfreeze以上の取得があれば、そのレースを計算して`<output>/<race_id>/`へ公開する。取得の失敗は即座に、freezeから`--deadline-seconds`（180以下）を過ぎても取得が公開されないレースと、発売締切（freezeの180秒後）より後に初めて取得を見つけたレースは計算せずに保留する。レースごとの結果はstdoutへ1行のJSON、進捗と要約はstderrへ出す。準備・計算・公開の失敗は終了コード1、Ctrl+Cは130で、公開済みのレースは残し、作成中のstagingは残さない。JV-Linkの実行とraw DBへのアクセスはしない。
 ADR-060の`datamart build-asof`はcli/asof_datamart.pyが、固定snapshotの7表を固定し、`FixedSnapshot.read_table`と`PublicationReader`の`scan_table`・`read_pairs_table`でArrowの表のまま読み、年ごとに発表を選んで計算・保存する。調整する値がないので設定を読まない。出力・進捗・終了コードの規則は`build-reference`と同じである。importとhelpは計算のモジュールを読まない。
 `--retrieve --mode=race-day-odds`は、予測用の取得の公開のために`SnapshotBuilder.update_race`をpublisherとして渡す。
+ADR-062の`model predict-stages-yearly`と`model evaluate-stages`はcli/stage_models.pyが、configuration/stage_models.pyで合成した`configs/stage_models/`の設定を読む。前者は、SHA-256で固定したdatamartの特徴量と、最後の購入年より前のラベルだけを読み、`predictions.parquet`（と、古いオッズの版の`delayed_predictions.parquet`）・`manifest.json`を公開する。後者は、予測とdatamartをSHA-256で照合し、`score_years`のラベルだけを開いて`report.json`を公開する。どちらも損失を標準出力・進捗に出さない。出力・進捗・終了コードの規則は`build-reference`と同じである。importとhelpは、設定・計算のモジュールとLightGBMを読まない。
 `model evaluate-pl`はcli/pl_evaluation.pyが、configuration/pl_evaluation.pyで合成した`configs/pl_evaluation/`の
 設定と`processed_root`を読み、datamart manifestの`snapshot_id`で固定snapshotの`NL_RA_RACE`を期間・venue限定で
 読み、表hashを照合する。設定・fold年・variantを検査した後、make_datamart/tables/reference.pyの

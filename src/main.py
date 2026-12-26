@@ -24,6 +24,7 @@ from cli.reference_datamart import (
     datamart_build_reference_prediction_live,
 )
 from cli.reference_input import model_prepare_reference_input
+from cli.stage_models import model_evaluate_stages, model_predict_stages_yearly
 
 
 def register_feature_commands(model_app: typer.Typer) -> None:
@@ -63,6 +64,8 @@ model_app.command("fit-betting-estimator")(model_fit_betting_estimator)
 model_app.command("record-purchases")(model_record_purchases)
 model_app.command("track-report")(model_track_report)
 model_app.command("compare-pl-variants")(model_compare_pl_variants)
+model_app.command("predict-stages-yearly")(model_predict_stages_yearly)
+model_app.command("evaluate-stages")(model_evaluate_stages)
 datamart_app.command("build")(datamart_build)
 datamart_app.command("build-reference")(datamart_build_reference)
 datamart_app.command("build-reference-prediction")(datamart_build_reference_prediction)

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from models.dataset.race_arrays import RaceArrays
 from models.evaluation.yearly_folds import plan_final_fit, plan_yearly_folds
@@ -40,6 +42,21 @@ def test_plans_hold_indexes_and_materialize_to_the_same_folds() -> None:
     assert materialized.valid.race_ids == ("race-2022-keep",)
     assert materialized.test.race_ids == ("race-2023",)
     np.testing.assert_array_equal(materialized.train.features, arrays.features[:3])
+
+
+def test_a_plan_needs_only_the_calendar_of_the_races() -> None:
+    arrays = _yearly_arrays()
+
+    @dataclass(frozen=True)
+    class Calendar:
+        years: NDArray[np.int64]
+        freeze_at: tuple[datetime, ...]
+        label_usable_after: tuple[datetime, ...]
+
+    calendar = Calendar(arrays.years, arrays.freeze_at, arrays.label_usable_after)
+    assert plan_yearly_folds(calendar, train_start_year=2020, test_years=[2023]) == (
+        plan_yearly_folds(arrays, train_start_year=2020, test_years=[2023])
+    )
 
 
 def test_yearly_folds_reject_invalid_years_and_empty_splits() -> None:

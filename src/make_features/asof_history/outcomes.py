@@ -68,10 +68,10 @@ def decided_races(races: RaceTable, entries: EntryTable) -> BoolArray:
     """Mark the final races whose runner rows really hold a winner.
 
     The race row and its runner rows arrive separately. Without this check, a race whose
-    runners have no result yet would count as a defeat of every horse.
+    runners have no result yet would count as a defeat of every horse. A winner without a
+    permanent number counts, although its row is left out of ``entries``.
     """
-    winners = np.bincount(entries.race[entries.finish == 1], minlength=len(races))
-    return races.final & (winners > 0)
+    return races.final & entries.has_winner
 
 
 def describe_starts(races: RaceTable, entries: EntryTable) -> Outcomes:

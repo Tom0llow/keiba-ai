@@ -6,11 +6,28 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import pairwise
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
 from models.dataset.race_arrays import RaceArrays
+
+
+class RaceCalendar(Protocol):
+    """Describe the race-level fields that decide a yearly split, one value per race."""
+
+    @property
+    def years(self) -> NDArray[np.int64]:
+        """Return the calendar year of each race."""
+
+    @property
+    def freeze_at(self) -> Sequence[datetime]:
+        """Return the time at which each race is predicted."""
+
+    @property
+    def label_usable_after(self) -> Sequence[datetime]:
+        """Return the time from which each race's result is usable."""
 
 
 @dataclass(frozen=True)
@@ -58,7 +75,7 @@ class YearlyFold:
 
 
 def plan_yearly_folds(
-    arrays: RaceArrays,
+    arrays: RaceCalendar,
     *,
     train_start_year: int,
     test_years: Sequence[int],
@@ -259,6 +276,7 @@ __all__ = [
     "FinalFitAudit",
     "FinalFitPlan",
     "LabelUseAudit",
+    "RaceCalendar",
     "YearlyFold",
     "YearlyFoldPlan",
     "plan_final_fit",

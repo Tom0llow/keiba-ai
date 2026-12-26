@@ -14,6 +14,8 @@ uv run python src/main.py datamart build-asof `
 ```
 
 - `--output`は存在しない新しいパスで、processed rootの外に置く。`--target-start`は2005-01-01以後とする。
+- `--quote-cutoff-minutes`（既定5）は、発走のその分数前より新しい発表を、なかったものとして扱う。当日に古いオッズしか届かない場合（#78）の評価だけに使い、
+  学習と当日の入力には使わない（ADR-060 Amendment 1）。
 - 進捗はstderr、公開後の要約1行（manifestのSHA-256を含む）はstdoutへ出す。失敗は終了コード1、Ctrl+Cは130で、どちらも何も公開しない。
 - 読むのは`NL_RA_RACE`・`NL_SE_RACE_UMA`・`NL_UM_UMA`・`NL_HC_HANRO`・`NL_WC_WOOD`・`ARCHIVE_O1_ODDS_TANFUKUWAKU`・
   `ARCHIVE_O2_ODDS_UMAREN`である。
@@ -42,7 +44,7 @@ uv run python src/main.py datamart build-asof `
 | `result_not_final` | 対象期間の障害でないレースで、結果が確定していない（`headDataKubun`が7・9・0でない）。段階は`result` |
 | `result_missing` | レースは確定しているが、出馬表のどの馬も1着になっていない。段階は`result` |
 | `winner_without_quote` | 1着馬にfreezeの単勝オッズがなく、保存する出走馬の中に1着馬がいない。段階は`result` |
-| `card_missing` | 確定したレースに出馬表の行がない。段階は`card` |
+| `card_missing` | 確定したレースに、血統登録番号のある出馬表の行がない。段階は`card` |
 | `track_unknown` | 確定したレースのトラックコードが、平地にも障害にも当たらない。段階は`card` |
 | `start_time_missing` | 発走時刻がない |
 | `card_number_missing` | 馬番が1〜18でない馬がいる |
@@ -56,8 +58,12 @@ uv run python src/main.py datamart build-asof `
 
 上の5つのほかは、段階が`freeze`である。使わない時点の発表に問題があっても、保留にしない。O2だけがないレースは保留にせず、O2の列を欠損にする。
 
+`--quote-cutoff-minutes`を指定した場合、表の「freeze」は指定した時点と読み替える。`freeze_at`の列は5分前のままである。
+
 中止（9）・削除（0）のレースと、障害のレースは対象にしない。中止・削除のレースと、結果が使えないレース（未確定、または1着馬がいない）の件数は、
 manifestの`history`に残す。1着馬がいないレースは、全馬の負けとして数えないように、履歴からも外す。
+1着馬に血統登録番号がないレースは、1着馬がいるレースとして履歴に入れる。その馬の行は持たないので、ほかの馬の頭数・着差・市場の割合は、その馬がいないものとして
+計算する（1998〜2025年の中央に該当はない）。
 
 ## 終わった出走の値
 
@@ -105,7 +111,7 @@ manifestの`history`に残す。1着馬がいないレースは、全馬の負�
   - `mv_*`・`pmv_*`・`qmv_*`は、その時点からの割合の変化。`p_vs_w`・`q_vs_w`は、複勝・馬連と単勝の割合の差。
   - `m5_lead`は、使った発表が発走の何分前のものかを表す。
 
-## 保存形式（`asof_history_datamart`、format_version 1）
+## 保存形式（`asof_history_datamart`、format_version 2）
 
 | ファイル | 内容 |
 | --- | --- |
@@ -113,13 +119,15 @@ manifestの`history`に残す。1着馬がいないレースは、全馬の負�
 | `year=YYYY/races.parquet` | `race_id`・`race_date`・`scheduled_start_at`・`freeze_at`・`quote_published_at`・`card_size`・`runner_count` |
 | `year=YYYY/labels.parquet` | `race_id`・`horse_id`・`finish_position`（着順がなければnull、同着は同じ値）・`abnormal_code`・`started`・`final_win_odds`・`label_usable_after` |
 | `held_races.json` | 保留したレースと理由 |
-| `manifest.json` | 規則の全体とSHA-256、対象期間、snapshot、履歴の件数、当てはめた値のSHA-256、ファイルのSHA-256と件数、出典 |
+| `manifest.json` | 規則の全体とSHA-256、対象期間、オッズの締切`quote_cutoff_minutes`、snapshot、履歴の件数、当てはめた値のSHA-256、ファイルのSHA-256と件数、出典 |
 
 ラベルは保存した出走馬の分だけである。freezeのオッズがない馬が2着か3着になったレースでは、その着順が抜ける（1着の場合は保留にする）。
 2005〜2025年には該当がないが、2・3着を使う側は、着順がそろっていることを確かめる。
 
 `make_datamart/tables/asof.py`の`read_asof_features`と`read_asof_labels`で読む。どちらもmanifestのSHA-256を渡し、年を選べる。
-特徴量の読込口はラベルのファイルを開かない。規則の版・列・定数がコードと違えば拒否する。年の抜け、レースの日付・発走時刻・freeze・頭数の
+特徴量の読込口はラベルのファイルを開かない。規則の版・列・定数がコードと違えば拒否する。
+締切は5分を既定とし、違う締切の表は、呼び出し側が明示したときだけ読む。version 1は読まない（締切を持たないほかは同じ形式である）。
+年の抜け、レースの日付・発走時刻・freeze・頭数の
 食い違い、馬の重複、範囲外の馬番と着順、1着馬のいないレース、無限大の値、ラベルの利用時刻の誤りも拒否する。`held`は、選んだ年の保留だけを返す。
 
 ## 基準との照合（2026-12-26）
