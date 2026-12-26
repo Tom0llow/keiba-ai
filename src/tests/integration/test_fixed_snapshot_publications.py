@@ -146,3 +146,32 @@ def test_publication_reader_rejects_missing_or_incomplete_columns(
         snapshot.publication_reader(
             TABLE, key_columns=key_columns, value_columns=value_columns, venues=("05",)
         )
+
+
+def test_arrow_readers_return_the_rows_of_the_dictionary_readers(tmp_path: Path) -> None:
+    reader = _snapshot(tmp_path).publication_reader(
+        TABLE, key_columns=KEYS, value_columns=VALUES, venues=("05", "12")
+    )
+    pairs = [(RACE_A, "06151524"), (RACE_B, None)]
+
+    assert reader.scan_table(2024).to_pylist() == reader.scan(2024)
+    assert reader.read_pairs_table(2024, pairs).to_pylist() == reader.read_pairs(2024, pairs)
+    empty = reader.read_pairs_table(2024, [])
+    assert (empty.num_rows, empty.column_names) == (0, list(VALUES))
+
+
+def test_read_table_filters_years_and_venues_and_pins_the_file(tmp_path: Path) -> None:
+    snapshot = _snapshot(tmp_path)
+
+    def values(**options: object) -> list[object]:
+        table = snapshot.read_table(TABLE, columns=("Value",), **options)  # type: ignore[arg-type]
+        return list(table["Value"].to_pylist())
+
+    assert values() == [row["Value"] for row in ROWS]
+    assert values(years=(2025, 2025)) == ["other-year"]
+    assert values(years=(2024, 2025), venues=("12",)) == ["other-venue"]
+    assert list(snapshot.pinned_manifest()["tables"]) == [TABLE]  # type: ignore[call-overload]
+    with pytest.raises(ValueError, match="ordered year range"):
+        values(years=(2025, 2024))
+    with pytest.raises(ValueError, match="columns are missing"):
+        snapshot.read_table(TABLE, columns=("Unknown",))

@@ -84,7 +84,7 @@ src/
 │  └─ storage/                  # snapshot生成・構造・CURRENT・原子的公開
 ├─ jra_van_retriever/            # 取得とロック・台帳・復旧
 ├─ make_features/               # 特徴量契約・生成・監査・テーブル
-├─ make_datamart/                # 純粋結合・参考datamartの組立て・検証・保存契約
+├─ make_datamart/                # 純粋結合・参考datamartと着順別モデルの入力の組立て・検証・保存契約
 ├─ models/                      # dataset・ranking・training・backends・evaluation・artifacts・experiments・probability・market・betting
 ├─ domain/                      # 共有RaceKey
 └─ tests/
@@ -292,6 +292,22 @@ ADR-034の参考datamartは、特徴量中間表の結合とは別の種類のda
 `stage=target_pre_freeze`で保留し、履歴・調教・evidence登録表の不変条件の違反と、coverageの宣言の違反（未対応の種別・区間・範囲・母集団の同一性。ADR-034 Decision 6の「coverageの要求の不足」）では構築全体を失敗させる。
 読込APIはhash・契約・列一覧・閉じた数値列の全群の`available_at`・行の時点・ラベル境界・着順の連続性を検証する。
 
+ADR-060の着順別モデルの入力は、参考datamartと並ぶ別の経路である。固定snapshotから、中央の平地の全レースの450列とラベルを作る。
+PL・補正・推定器・当日の常駐CLIは、この出力を読まない。式と照合の記録は[着順別モデルの入力](docs/asof-history-features.md)に置く。
+
+| 所有者 | 責務 |
+| --- | --- |
+| make_features/asof_history/contract.py | 規則の版、固定の定数、評価・窓・調教の仕様、450列の順序付きの一覧と、その全体のSHA-256。 |
+| make_features/asof_history/source.py | 生の文字列の列から、レース・出走・調教・発表の型付きの配列への変換。中央の確定レースと、指定した日の出馬表だけを残す。このパッケージの中で`pyarrow`を使うのはここだけ。 |
+| make_features/asof_history/outcomes.py | 終わった出走の値（クラス、指数、着差、位置、市場との差）と、その当てはめ。 |
+| make_features/asof_history/history.py | 結果を使える日の境界、過去走と窓の索引、レースごとの集計。 |
+| make_features/asof_history/ratings.py / workouts.py / card.py | 逐次の評価、調教の集計、開催日より前に決まる251列の組立て（`calculate_base`）。 |
+| make_features/asof_history/market.py / field.py | freeze以前の発表の選択、出走馬、保留の理由、市場の57列と、相対値の142列（`calculate_race`）。 |
+| make_datamart/asof_builder.py | 対象のレースの選択、年ごとの特徴量・レース・ラベルの表、結果が確定していないレースを含む保留、manifestの内容。I/Oなし。 |
+| make_datamart/tables/asof.py | 形式`asof_history_datamart`の3つのschemaと、書込み、列単位の検証付きの読込。特徴量とラベルの読込口を分ける。 |
+
+計算はnumpyだけを使い、I/Oを持たない。学習用の構築は、1レースずつ計算できる2つの関数を通す。当日の計算の経路はまだない。
+
 ## モデル
 
 modelsのpackage公開名、学習値・既定値、score/rankだけを返す推論、保存形式を維持する。
@@ -440,6 +456,7 @@ CLIは出力先がいずれかの入力と同じファイルを指す場合、�
 公開後の要約1行はstdoutへ出す。失敗は終了コード1、Ctrl+Cは130とし、どちらでもstagingを残さない。
 `datamart build-reference-prediction`は同じcli/reference_datamart.pyが、学習用datamartのmanifestをSHA-256で固定して読み、`preparation_config`の設定をconfiguration/reference_datamart.pyで検証し、計算契約と特徴量定義の一致をsnapshotの読込前に確かめる。対象日1日をラベルなしで構築し、年ごとの読込は`build-reference`と共有する。出力・進捗・終了コードの規則は`build-reference`と同じである。
 ADR-037の`datamart build-reference-prediction-live`も同じモジュールが、同じ検証の後に完全snapshotのRA/SE/HC/WC/UMだけを固定し、対象日を朝に一度だけ準備する。その後、freezeの早い順に`--poll-interval-seconds`ごとにレース別のversionを`read_race_version`で読み、同じ`capture_id`の0B41・0B42がともに`archived`で開始がfreeze以上の取得があれば、そのレースを計算して`<output>/<race_id>/`へ公開する。取得の失敗は即座に、freezeから`--deadline-seconds`（180以下）を過ぎても取得が公開されないレースと、発売締切（freezeの180秒後）より後に初めて取得を見つけたレースは計算せずに保留する。レースごとの結果はstdoutへ1行のJSON、進捗と要約はstderrへ出す。準備・計算・公開の失敗は終了コード1、Ctrl+Cは130で、公開済みのレースは残し、作成中のstagingは残さない。JV-Linkの実行とraw DBへのアクセスはしない。
+ADR-060の`datamart build-asof`はcli/asof_datamart.pyが、固定snapshotの7表を固定し、`FixedSnapshot.read_table`と`PublicationReader`の`scan_table`・`read_pairs_table`でArrowの表のまま読み、年ごとに発表を選んで計算・保存する。調整する値がないので設定を読まない。出力・進捗・終了コードの規則は`build-reference`と同じである。importとhelpは計算のモジュールを読まない。
 `--retrieve --mode=race-day-odds`は、予測用の取得の公開のために`SnapshotBuilder.update_race`をpublisherとして渡す。
 `model evaluate-pl`はcli/pl_evaluation.pyが、configuration/pl_evaluation.pyで合成した`configs/pl_evaluation/`の
 設定と`processed_root`を読み、datamart manifestの`snapshot_id`で固定snapshotの`NL_RA_RACE`を期間・venue限定で

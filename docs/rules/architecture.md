@@ -22,7 +22,7 @@ src/
 │  └─ storage/                  # Snapshot creation, layout, CURRENT, and atomic publication
 ├─ jra_van_retriever/            # Acquisition, locking, ledger, and recovery
 ├─ make_features/               # Feature contracts, generation, audit, and tables
-├─ make_datamart/                # Pure joins, reference datamart assembly, validation, and persistence contracts
+├─ make_datamart/                # Pure joins, reference and stage-model datamart assembly, validation, and persistence contracts
 ├─ models/                      # dataset, ranking, training, backends, evaluation, artifacts, market, and betting
 ├─ domain/                      # Shared RaceKey
 └─ tests/
@@ -106,6 +106,14 @@ coherent responsibility and have a name that describes that responsibility.
   Calculators read windows, indexes and as-of baselines through
   `CalculationContext` accessors whose defaults keep the per-race reference values;
   shared contexts must return the same sets in the same order.
+- ADR-060's stage-model features stay separate from the reference datamart. The fixed rules,
+  constants and ordered columns belong to `make_features/asof_history/contract.py`; only
+  `asof_history/history.py` turns the result delay into a day, and inside that package only
+  `asof_history/source.py` uses pyarrow or decodes raw rows. Base columns never receive an
+  odds publication, and training and race day must both use `calculate_base` and `calculate_race`.
+  Assembly belongs to `make_datamart/asof_builder.py` and the file contract, with separate
+  feature and label readers, to `make_datamart/tables/asof.py`. Raise the rule version for any
+  change of a value or meaning.
 - Dataset types, schema, validation, availability and construction have distinct owners.
   Model artifacts belong to `artifacts/native_model.py`, native LightGBM to `backends/`.
   The ADR-038 final PL model artifact belongs to `artifacts/pl_model.py`; like

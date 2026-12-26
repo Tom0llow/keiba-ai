@@ -49,6 +49,7 @@ def cli_color_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
         ["datamart", "build-reference"],
         ["datamart", "build-reference-prediction"],
         ["datamart", "build-reference-prediction-live"],
+        ["datamart", "build-asof"],
     ],
 )
 def test_help_never_reads_inputs_or_creates_runtime_dependencies(command: list[str]) -> None:
