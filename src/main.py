@@ -2,6 +2,7 @@
 
 import typer
 
+from cli.asof_datamart import datamart_build_asof
 from cli.betting_backtest import model_backtest_betting, model_fit_betting_estimator
 from cli.experiment_tracking import model_track_report
 from cli.final_odds_evaluation import model_evaluate_final_odds
@@ -66,6 +67,7 @@ datamart_app.command("build")(datamart_build)
 datamart_app.command("build-reference")(datamart_build_reference)
 datamart_app.command("build-reference-prediction")(datamart_build_reference_prediction)
 datamart_app.command("build-reference-prediction-live")(datamart_build_reference_prediction_live)
+datamart_app.command("build-asof")(datamart_build_asof)
 
 if __name__ == "__main__":
     app()

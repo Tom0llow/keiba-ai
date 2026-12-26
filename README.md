@@ -22,7 +22,7 @@ src/
 │  └─ storage/                  # snapshot生成・構造・CURRENT・原子的公開
 ├─ jra_van_retriever/            # 取得とロック・台帳・復旧
 ├─ make_features/               # 特徴量契約・生成・監査・テーブル
-├─ make_datamart/                # 純粋結合・参考datamartの組立て・検証・保存契約
+├─ make_datamart/                # 純粋結合・参考datamartと着順別モデルの入力の組立て・検証・保存契約
 ├─ models/                      # dataset・ranking・training・backends・evaluation・artifacts・experiments・probability
 ├─ domain/                      # 共有RaceKey
 └─ tests/
@@ -567,6 +567,17 @@ uv run python src/main.py datamart build-reference --config-name measure --overr
 `snapshot_id`（nullなら最初の一度だけCURRENTを解決する）以外を必須値`???`とし、`measure.yaml`は計測用の明示値（対象2025年、履歴2005年から）である。
 形式・検証・計測結果は[参考特徴量datamartの構築と計測](docs/experiments/reference-feature-datamart.md)と
 [ADR-034](docs/decisions/ADR-034-build-full-period-reference-feature-datamart.md)を参照する。
+
+## 着順別モデルの入力を構築する
+
+`datamart build-asof`は、固定snapshotから、着順別の確率モデル（#142）の入力450列とラベルを年ごとのParquetへ保存する。参考特徴量とは
+別の経路で、運用中のPL・購入案はこの出力を読まない（[ADR-060](docs/decisions/ADR-060-build-the-stage-model-path-beside-the-pl-path.md)）。
+
+```powershell
+uv run python src/main.py datamart build-asof --processed-root data/processed --snapshot-id 098ce3f4b5d7480282269218d80cef05 --target-start 2005-01-01 --target-end 2025-12-31 --output output/asof-history-2005-2025
+```
+
+規則は固定で、設定ファイルはない。列の定義・時点の規則・保存形式・照合の記録は[着順別モデルの入力](docs/asof-history-features.md)を参照する。
 
 ## 当日の未確定レースの参考特徴量を作る
 

@@ -149,6 +149,29 @@ class FixedSnapshot:
         """Read every row of a small table, projected to explicit nullable-string columns."""
         return self._read_filtered(table, columns, None)
 
+    def read_table(
+        self,
+        table: str,
+        *,
+        columns: Sequence[str],
+        years: tuple[int, int] | None = None,
+        venues: Sequence[str] | None = None,
+    ) -> pa.Table:
+        """Return one table as Arrow columns, without building Python rows.
+
+        ``years`` bounds the race-key year inclusively; ``venues`` limits the venue.
+        """
+        predicate: ds.Expression | None = None
+        if years is not None:
+            first, last = _publication_year(years[0]), _publication_year(years[1])
+            if first > last:
+                raise ValueError("an ordered year range is required")
+            predicate = (ds.field("idYear") >= first) & (ds.field("idYear") <= last)
+        if venues is not None:
+            chosen = ds.field("idJyoCD").isin(_publication_venues(venues))
+            predicate = chosen if predicate is None else predicate & chosen
+        return self._filtered_table(table, columns, predicate)
+
     def period_reader(
         self, table: str, *, columns: Sequence[str], venues: Sequence[str]
     ) -> PeriodReader:
@@ -194,15 +217,19 @@ class FixedSnapshot:
     def _read_filtered(
         self, table: str, columns: Sequence[str], predicate: ds.Expression | None
     ) -> list[dict[str, object]]:
+        return cast(
+            list[dict[str, object]], self._filtered_table(table, columns, predicate).to_pylist()
+        )
+
+    def _filtered_table(
+        self, table: str, columns: Sequence[str], predicate: ds.Expression | None
+    ) -> pa.Table:
         path = self._table_path(table)
         if table not in self._hashes:
             self._hashes[table] = file_sha256(path)
         dataset = ds.dataset(path, format="parquet")
         _check_columns(table, dataset.schema, columns)
-        return cast(
-            list[dict[str, object]],
-            dataset.to_table(columns=list(columns), filter=predicate).to_pylist(),
-        )
+        return dataset.to_table(columns=list(columns), filter=predicate)
 
     def _table_path(self, name: str) -> Path:
         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is None:
@@ -261,6 +288,10 @@ class PublicationReader:
 
     def scan(self, year: int) -> list[dict[str, object]]:
         """Return intermediate-publication keys and clocks for one race year."""
+        return cast(list[dict[str, object]], self.scan_table(year).to_pylist())
+
+    def scan_table(self, year: int) -> pa.Table:
+        """Return the rows of ``scan`` as Arrow columns."""
         text_year = _publication_year(year)
         columns = _unique_columns((*self._key_columns, "headDataKubun", "HappyoTime"))
         predicate = (
@@ -268,19 +299,20 @@ class PublicationReader:
             & ds.field("idJyoCD").isin(self._venues)
             & (ds.field("headDataKubun") == "1")
         )
-        return cast(
-            list[dict[str, object]],
-            self._dataset.to_table(columns=list(columns), filter=predicate).to_pylist(),
-        )
+        return self._dataset.to_table(columns=list(columns), filter=predicate)
 
     def read_pairs(
         self, year: int, pairs: Sequence[tuple[str, str | None]]
     ) -> list[dict[str, object]]:
         """Return every value row matching the selected pairs in one race year."""
+        return cast(list[dict[str, object]], self.read_pairs_table(year, pairs).to_pylist())
+
+    def read_pairs_table(self, year: int, pairs: Sequence[tuple[str, str | None]]) -> pa.Table:
+        """Return the rows of ``read_pairs`` as Arrow columns."""
         text_year = _publication_year(year)
         selected = _publication_pairs(pairs, text_year)
         if not selected:
-            return []
+            return self._dataset.schema.empty_table().select(list(self._value_columns))
         times = sorted(clock for _, clock in selected if clock is not None)
         clock_predicate: ds.Expression | None = None
         if times:
@@ -319,7 +351,7 @@ class PublicationReader:
             ),
         )
         mask = pc.fill_null(pc.or_(timed, untimed), False)
-        return cast(list[dict[str, object]], table.filter(mask).to_pylist())
+        return table.filter(mask)
 
 
 def _check_columns(table: str, schema: pa.Schema, columns: Sequence[str]) -> None:
