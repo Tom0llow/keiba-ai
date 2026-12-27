@@ -578,6 +578,21 @@ uv run python src/main.py datamart build-asof --processed-root data/processed --
 ```
 
 規則は固定で、設定ファイルはない。列の定義・時点の規則・保存形式・照合の記録は[着順別モデルの入力](docs/asof-history-features.md)を参照する。
+`--quote-cutoff-minutes 10`を付けると、10分前より新しいオッズを使わない版を作る。評価だけに使う。
+
+## 着順別の確率モデルを年ごとに学習し、採点する
+
+`model predict-stages-yearly`は、購入年ごとに、その年より前の結果だけで1着・2着・3着のモデルを学習し、予測を保存する。着順と損失は出力しない。
+`model evaluate-stages`は、保存した予測を、設定の年だけ採点する（[ADR-062](docs/decisions/ADR-062-evaluate-the-stage-probability-models-on-yearly-walk-forward-predictions.md)）。運用中のPL・購入案は、これらの出力を読まない。
+
+```powershell
+uv run python src/main.py model predict-stages-yearly --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --output output/stage-predictions
+uv run python src/main.py model evaluate-stages --config-name develop --override predictions_path=output/stage-predictions --override predictions_manifest_sha256=<manifestのSHA-256> --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --output output/stage-evaluation
+```
+
+- 10分前のオッズでの採点は、`delayed_datamart_path`と`delayed_datamart_manifest_sha256`に`--quote-cutoff-minutes 10`の版を渡して学習する。
+- `develop`は2010〜2020年、`confirm`は2021〜2025年を採点する。`confirm`は、コードを固定した後に1回だけ使う。
+- 式・設定・保存形式・結果は[着順別の確率モデル](docs/stage-probability-models.md)を参照する。
 
 ## 当日の未確定レースの参考特徴量を作る
 

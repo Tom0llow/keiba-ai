@@ -78,7 +78,8 @@ _DAY = 86_400_000_000
 _JST_OFFSET = 9 * 3_600_000_000
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
 _FORMAT = "asof_history_datamart"
-_FORMAT_VERSION = 1
+# Version 2 added quote_cutoff_minutes; no reader of version 1 exists (ADR-060 Amendment 1).
+_FORMAT_VERSION = 2
 _MANIFEST_KEYS = frozenset(
     {
         "format",
@@ -86,6 +87,7 @@ _MANIFEST_KEYS = frozenset(
         "rules",
         "rules_sha256",
         "target_period",
+        "quote_cutoff_minutes",
         "snapshot",
         "history",
         "fitted_sha256",
@@ -159,10 +161,15 @@ class AsofDatamartWriter:
             overwrite=False,
         )
         identity = file_sha256(self._path / "manifest.json")
+        cutoff = cast(int, manifest["quote_cutoff_minutes"])
         for partition in self._partitions:
             years = [cast(int, partition["year"])]
-            read_asof_features(self._path, manifest_sha256=identity, years=years)
-            read_asof_labels(self._path, manifest_sha256=identity, years=years)
+            read_asof_features(
+                self._path, manifest_sha256=identity, years=years, quote_cutoff_minutes=cutoff
+            )
+            read_asof_labels(
+                self._path, manifest_sha256=identity, years=years, quote_cutoff_minutes=cutoff
+            )
         return identity
 
 
@@ -172,6 +179,7 @@ def read_asof_features(
     manifest_sha256: str,
     years: Sequence[int] | None = None,
     columns: Sequence[str] | None = None,
+    quote_cutoff_minutes: int = FREEZE_OFFSET_MINUTES,
 ) -> AsofFeaturesRead:
     """Read validated feature rows of the chosen years and columns; never a label.
 
@@ -180,6 +188,8 @@ def read_asof_features(
         manifest_sha256: The expected identity of ``manifest.json``.
         years: The calendar years to read; every partition by default.
         columns: The feature names to return, in this order; all by default.
+        quote_cutoff_minutes: The cutoff the datamart must have been built with, so that
+            features of a simulated late feed are never read by accident.
 
     Raises:
         ValueError: If a file, version, column or row invariant does not hold.
@@ -188,7 +198,7 @@ def read_asof_features(
     chosen = names if columns is None else list(columns)
     if len(set(chosen)) != len(chosen) or set(chosen) - set(names):
         raise ValueError("as-of features must be unique names of the contract")
-    manifest = _read_manifest(path, manifest_sha256)
+    manifest = _read_manifest(path, manifest_sha256, quote_cutoff_minutes)
     held = _read_held(path, manifest)
     keys = ROW_SCHEMA.names[:3]
     rows, races = [], []
@@ -213,10 +223,14 @@ def read_asof_features(
 
 
 def read_asof_labels(
-    path: Path, *, manifest_sha256: str, years: Sequence[int] | None = None
+    path: Path,
+    *,
+    manifest_sha256: str,
+    years: Sequence[int] | None = None,
+    quote_cutoff_minutes: int = FREEZE_OFFSET_MINUTES,
 ) -> pa.Table:
     """Read the results of the chosen years, in the order of the feature rows."""
-    manifest = _read_manifest(path, manifest_sha256)
+    manifest = _read_manifest(path, manifest_sha256, quote_cutoff_minutes)
     tables = []
     for partition in _partitions(manifest, years):
         labels = _read_file(path, partition, "labels")
@@ -232,7 +246,9 @@ def read_asof_labels(
     return pa.concat_tables(tables)
 
 
-def _read_manifest(path: Path, expected_sha256: str) -> dict[str, object]:
+def _read_manifest(
+    path: Path, expected_sha256: str, quote_cutoff_minutes: int
+) -> dict[str, object]:
     if _HEX64.fullmatch(expected_sha256) is None:
         raise ValueError("manifest_sha256 must be 64 lowercase hexadecimal digits")
     content = (path / "manifest.json").read_bytes()
@@ -250,6 +266,11 @@ def _read_manifest(path: Path, expected_sha256: str) -> dict[str, object]:
         json.dumps(contract_metadata())
     ):
         raise ValueError("as-of rules or columns differ from this code")
+    if manifest["quote_cutoff_minutes"] != quote_cutoff_minutes:
+        raise ValueError(
+            f"as-of datamart has a quote cutoff of {manifest['quote_cutoff_minutes']} minutes, "
+            f"not {quote_cutoff_minutes}"
+        )
     return manifest
 
 
@@ -375,5 +396,6 @@ def _check_rows(year: int, rows: pa.Table, races: pa.Table, manifest: Mapping[st
         ),
         "a feature is infinite",
     )
-    late = pc.greater(races["quote_published_at"], races["freeze_at"])
-    require(not pc.any(late, min_count=0).as_py(), "a quote was published after freeze")
+    published = races["quote_published_at"].cast(pa.int64()).to_numpy()
+    cutoff = cast(int, manifest["quote_cutoff_minutes"]) * 60_000_000
+    require(not np.any(published > start - cutoff), "a quote was published after the cutoff")

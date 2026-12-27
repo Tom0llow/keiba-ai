@@ -5,7 +5,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,6 +27,7 @@ from make_features.asof_history.contract import (
     contract_sha256,
 )
 from make_features.asof_history.field import RaceFeatures, calculate_race
+from make_features.asof_history.source import UnusedRaces
 from tests.asof_fixtures import (
     TARGET_DAY,
     RawRace,
@@ -327,6 +328,126 @@ def test_a_race_whose_winner_had_no_quote_is_held(world: RawWorld, tmp_path: Pat
     assert target.race_id not in features.races["race_id"].to_pylist()
 
 
+def test_a_winner_without_a_permanent_number_keeps_the_race_in_the_history(
+    world: RawWorld, tmp_path: Path
+) -> None:
+    day = TARGET_DAY - timedelta(days=14)
+    target = world.race(TARGET_DAY)
+    horses = [str(row["KettoNum"]) for row in target.se]
+    past = raw_race(day, 9, horses=horses, finishes=range(1, 10), odds=[5.0] * 9)
+    unnamed = past.with_entry(1, KettoNum="0000000000")
+    undecided = unnamed.with_entry(1, KettoNum="0000000000", KakuteiJyuni="00")
+    starts = [
+        _values(_read(world.replacing(race), tmp_path / name).rows, target.race_id)[
+            :, NAMES.index("nstart")
+        ]
+        for name, race in (("named", past), ("unnamed", unnamed), ("undecided", undecided))
+    ]
+    np.testing.assert_array_equal(starts[0][1:], starts[1][1:])
+    np.testing.assert_array_equal(starts[0] - starts[2], np.ones(9))
+
+    held = _read(
+        world.replacing(target.with_entry(1, KettoNum="0000000000", KakuteiJyuni="01")),
+        tmp_path / "target",
+    ).held
+    assert {item["race_id"]: item["reason"] for item in held} == {
+        target.race_id: "quote_number_not_on_card"
+    }
+
+
+def test_a_race_without_any_named_horse_is_held_once(world: RawWorld, tmp_path: Path) -> None:
+    target = world.race(TARGET_DAY)
+    unnamed = replace(target, se=tuple({**row, "KettoNum": "0000000000"} for row in target.se))
+    assert _read(world.replacing(unnamed), tmp_path).held == (
+        {"race_id": target.race_id, "stage": "card", "reason": "card_missing"},
+    )
+
+
+def _published_until(world: RawWorld, lead: int) -> RawWorld:
+    """Return the world without the publications later than ``lead`` minutes before the start."""
+
+    def kept(race: RawRace) -> RawRace:
+        start = datetime.strptime(race.race_id[:8] + str(race.ra["HassoTime"]), "%Y%m%d%H%M")
+        last = (start - timedelta(minutes=lead)).strftime("%m%d%H%M")
+        return replace(
+            race,
+            o1=tuple(row for row in race.o1 if str(row["HappyoTime"]) <= last),
+            o2=tuple(row for row in race.o2 if str(row["HappyoTime"]) <= last),
+        )
+
+    return replace(world, races=tuple(kept(race) for race in world.races))
+
+
+def test_a_quote_cutoff_equals_a_feed_without_the_later_publications(
+    world: RawWorld, tmp_path: Path
+) -> None:
+    # Horse 3 is on sale ten minutes before the start and withdrawn five minutes before.
+    target = world.race(TARGET_DAY)
+    withdrawn = replace(
+        target.with_entry(3, IJyoCD="1", KakuteiJyuni="00", Time="0000", Odds="0000"),
+        o1=tuple(
+            {**row, "OddsTansyoInfo2Odds": "****"} if index >= 6 else row
+            for index, row in enumerate(target.o1)
+        ),
+    )
+    changed = world.replacing(withdrawn)
+    late = tmp_path / "late"
+    late.mkdir()
+    code, text, output = _build(changed, late, "--quote-cutoff-minutes", "10")
+    assert code == 0, text
+    identity = file_sha256(output / "manifest.json")
+    actual = read_asof_features(output, manifest_sha256=identity, quote_cutoff_minutes=10)
+    expected = _read(_published_until(changed, 10), tmp_path / "expected")
+    normal = _read(changed, tmp_path / "normal")
+
+    assert actual.manifest["quote_cutoff_minutes"] == 10
+    assert actual.rows.equals(expected.rows)
+    assert actual.races.equals(expected.races)
+    column = {name: actual.rows[name].to_numpy() for name in ("mv_m10", "m5_lead", "qmv_30")}
+    np.testing.assert_array_equal(column["mv_m10"], 0)
+    np.testing.assert_array_equal(column["m5_lead"], 10)
+    # The last quinella publication before the cutoff is 30 minutes old.
+    np.testing.assert_array_equal(column["qmv_30"], 0)
+    assert actual.rows["m5_tq"].equals(actual.rows["m30_tq"])
+    assert len(_values(actual.rows, target.race_id)) == 9
+    assert len(_values(normal.rows, target.race_id)) == 8
+
+    for reader in (read_asof_features, read_asof_labels):
+        with pytest.raises(ValueError, match="a quote cutoff of 10 minutes, not 5"):
+            reader(output, manifest_sha256=identity)
+
+    # A publication between the cutoff and freeze is late here, although freeze allows it.
+    copy = _copy(output, tmp_path / "newer")
+    _rewrite(
+        copy,
+        "races",
+        _with_first("quote_published_at", lambda value: value + timedelta(minutes=1)),  # type: ignore[operator]
+    )
+    with pytest.raises(ValueError, match="published after the cutoff"):
+        read_asof_features(
+            copy, manifest_sha256=file_sha256(copy / "manifest.json"), quote_cutoff_minutes=10
+        )
+
+
+@pytest.mark.parametrize("late", ["o1", "o2"])
+def test_the_builder_rejects_publications_after_its_cutoff(world: RawWorld, late: str) -> None:
+    races, entries, workouts = decoded(world)
+    builder = AsofDatamartBuilder(
+        races,
+        entries,
+        workouts,
+        unused=UnusedRaces((), (), 0),
+        target_start=TARGET_DAY,
+        target_end=TARGET_DAY,
+        quote_cutoff_minutes=10,
+    )
+    target = world.race(TARGET_DAY)
+    early = _published_until(RawWorld((target,), ()), 10).races[0]
+    early = replace(early, **{late: getattr(target, late)})
+    with pytest.raises(ValueError, match="publication after the quote cutoff"):
+        builder.build_year(TARGET_DAY.year, *quotes(early))
+
+
 def test_late_results_outside_the_reach_of_every_target_are_not_counted(
     world: RawWorld, tmp_path: Path
 ) -> None:
@@ -468,7 +589,11 @@ def _with_first(name: str, value: Callable[[object], object]) -> Callable[[pa.Ta
 @pytest.mark.parametrize(
     ("tamper", "message"),
     [
-        (lambda c: _edit_manifest(c, lambda m: m.update(format_version=2)), "unsupported as-of"),
+        (lambda c: _edit_manifest(c, lambda m: m.update(format_version=1)), "unsupported as-of"),
+        (
+            lambda c: _edit_manifest(c, lambda m: m.update(quote_cutoff_minutes=10)),
+            "a quote cutoff of 10 minutes, not 5",
+        ),
         (
             lambda c: _edit_manifest(c, lambda m: m["rules"].update(rule_version="v0")),  # type: ignore[attr-defined]
             "unsupported as-of rule version",
@@ -519,7 +644,7 @@ def _with_first(name: str, value: Callable[[object], object]) -> Callable[[pa.Ta
                 "races",
                 _with_first("quote_published_at", lambda value: value + timedelta(minutes=1)),  # type: ignore[operator]
             ),
-            "published after freeze",
+            "published after the cutoff",
         ),
         (
             lambda c: _rewrite(c, "races", _shifted_clocks),
@@ -597,6 +722,8 @@ def test_readers_require_the_pinned_manifest_and_known_names(
         ("--target-start", "2004-12-31", "must not be earlier than 2005-01-01"),
         ("--target-start", "2005-03-06", "must not be later than target_end"),
         ("--snapshot-id", "missing", "one fixed complete processed version"),
+        ("--quote-cutoff-minutes", "4", "must be from 5 to 240"),
+        ("--quote-cutoff-minutes", "241", "must be from 5 to 240"),
     ],
 )
 def test_invalid_requests_publish_nothing(

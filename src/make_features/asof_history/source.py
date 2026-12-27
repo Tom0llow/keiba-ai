@@ -172,7 +172,8 @@ class EntryTable:
 
     ``race`` indexes the race table. Codes are non-negative; equal codes mean equal raw
     identifiers, and every missing parent shares one code. ``jockey`` and
-    ``card_jockey`` share one coding.
+    ``card_jockey`` share one coding. ``has_winner`` alone has one value per race: some
+    row of its card finished first, even one that is left out of this table.
     """
 
     race: IntArray
@@ -202,6 +203,7 @@ class EntryTable:
     corners: tuple[FloatArray, FloatArray, FloatArray, FloatArray]
     final_odds: FloatArray
     last3f: FloatArray
+    has_winner: BoolArray
 
     def __len__(self) -> int:
         return len(self.race)
@@ -430,10 +432,12 @@ def decode_entries(table: pa.Table, pedigree: pa.Table, races: RaceTable) -> Ent
     """Decode the cards of the given races, joined with parents and birth dates.
 
     A row without a permanent horse number is left out. If that horse is on sale, the
-    freeze step then holds the race, because its number is not on the card.
+    freeze step then holds the race, because its number is not on the card. If it won, the
+    race still counts as decided, so that the starts of the other horses are not lost.
     """
     identity = race_identities(table)
     position = _index_in(pa.array(identity), races.race_id)
+    first_places = position[(position >= 0) & (_number(table, "KakuteiJyuni") == 1)]
     number = _number(table, "Umaban")
     named = ~np.isin(_text(table, "KettoNum"), ("", _UNREGISTERED_HORSE))
     order = np.flatnonzero((position >= 0) & named)
@@ -497,6 +501,7 @@ def decode_entries(table: pa.Table, pedigree: pa.Table, races: RaceTable) -> Ent
         last3f=result(
             np.where((last3f > LAST_3F_RANGE[0]) & (last3f < LAST_3F_RANGE[1]), last3f, np.nan)
         ),
+        has_winner=np.bincount(first_places, minlength=len(races)) > 0,
     )
 
 

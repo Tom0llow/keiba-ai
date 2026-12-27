@@ -1,0 +1,12 @@
+# Score the development years of saved stage predictions. Only these years' results are opened.
+predictions_path: ???
+predictions_manifest_sha256: ???
+datamart_path: ???
+datamart_manifest_sha256: ???
+score_years: [2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020]
+bootstrap:
+  resamples: 2000
+  seed: 0
+  confidence: 0.95
+win_probability_bands: [0.0, 0.01, 0.02, 0.05, 0.1, 0.15, 0.25, 0.4, 1.0]
+ticket_probability_bands: [0.0, 0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0]

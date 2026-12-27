@@ -65,6 +65,19 @@
 | 馬番の重複 | レースを保留にする（今と同じ） |
 | freezeより後に取得したことの確認 | 当日の経路のPRで確かめる（ADR-037と同じ） |
 
+### Amendment 1: 評価のためのオッズの締切とformat_version 2（2026-12-26）
+
+- 2026-12-26に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #142、#78、
+  [ADR-062](ADR-062-evaluate-the-stage-probability-models-on-yearly-walk-forward-predictions.md)。
+- `datamart build-asof`に`--quote-cutoff-minutes`（既定5、5〜240）を加える。発走のその分数前より新しい発表を、なかったものとして扱う。
+  当日に古い発表しか届かなかった場合を、過去のデータで再現するためだけに使う。
+- これは**規則ではなく、評価の入力の条件**である。決定3の「設定では変えられない」と決定4の出走馬の規則は、学習と当日の入力（5分）についてそのまま残る。
+  450列の計算、`freeze_at`、規則の版は変えない。5分以外で作った表は、学習にも当日の予測にも使わない。
+- 締切はmanifestの`quote_cutoff_minutes`に記録し、`format_version`を2に上げる。読込は期待する締切を引数で受け取り（既定5）、違えば拒否する。
+  version 1は読まない。version 1を読む運用はなく、同じsnapshotから作り直した各年のファイルはversion 1と同じになる。
+- 1着馬に血統登録番号がないレースも、1着馬がいるレースとして履歴に入れる。はじめの実装は、番号のない行を除いた後に1着馬を探していたので、
+  上の表の規則と違っていた。1998〜2025年の中央に該当はなく、値は変わらない。
+
 ---
 
 ## Rationale
@@ -231,3 +244,4 @@ Reason not selected:
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-12-25 | Accepted | 着順別の経路を並べて作ることと、説明変数の契約を決定 |
+| 2026-12-26 | Accepted | Amendment 1: 古いオッズでの評価のための締切`--quote-cutoff-minutes`とformat_version 2、番号のない1着馬の扱いの修正（#142、#78、[ADR-062](ADR-062-evaluate-the-stage-probability-models-on-yearly-walk-forward-predictions.md)） |

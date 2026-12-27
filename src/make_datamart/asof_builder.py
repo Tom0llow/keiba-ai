@@ -29,6 +29,7 @@ from make_features.asof_history.contract import (
     FIRST_TARGET_DATE,
     FREEZE_OFFSET_MINUTES,
     NEVER_STARTED_CODES,
+    QUOTE_LEADS,
     contract_metadata,
     contract_sha256,
 )
@@ -66,24 +67,30 @@ class AsofDatamartBuilder:
         unused: UnusedRaces,
         target_start: date,
         target_end: date,
+        quote_cutoff_minutes: int = FREEZE_OFFSET_MINUTES,
     ) -> None:
         """Calculate the base columns of every final flat race of the period.
 
         ``unused`` names the races without a final result, so that the flat ones of the
-        period are held instead of vanishing.
+        period are held instead of vanishing. A ``quote_cutoff_minutes`` above the freeze
+        offset treats every later publication as missing, as on a race day whose feed is
+        late; it exists to evaluate a model, never to train one.
         """
         validate_target_period(target_start, target_end)
+        validate_quote_cutoff(quote_cutoff_minutes)
         in_period = (races.day >= epoch_day(target_start)) & (races.day <= epoch_day(target_end))
         candidates = races.final & in_period & (races.surface != JUMP)
         has_card = np.bincount(entries.race, minlength=len(races)) > 0
         decided = decided_races(races, entries)
         known_track = np.isin(races.surface, (TURF, DIRT))
-        targets = candidates & known_track & decided
+        # A winner without a permanent number decides a race that may hold no other row.
+        targets = candidates & known_track & has_card & decided
         self._races = races
         self._entries = entries
         self._decided = decided
         self._period = (target_start, target_end)
         self._unused = unused
+        self._cutoff = quote_cutoff_minutes
         first_day, last_day = (f"{day:%Y%m%d}" for day in self._period)
         self._held = [
             _hold(identity, "result", "result_not_final")
@@ -115,7 +122,11 @@ class AsofDatamartBuilder:
     def publications(
         self, table: pa.Table, year: int, leads: tuple[int, ...]
     ) -> list[tuple[str, str | None]]:
-        """Choose the publications one year's freeze steps read, from keys and clocks only."""
+        """Choose the publications one year's freeze steps read, from keys and clocks only.
+
+        A lead inside the cutoff selects the last publication before the cutoff instead.
+        """
+        leads = tuple(max(lead, self._cutoff) for lead in leads)
         race_id, minute, rows = decode_publication_times(table)
         clocks = table["HappyoTime"].take(pa.array(rows)).to_pylist()
         chosen: set[tuple[str, str | None]] = set()
@@ -133,19 +144,28 @@ class AsofDatamartBuilder:
     def build_year(
         self, year: int, win_place: WinPlaceQuotes, quinella: QuinellaQuotes
     ) -> AsofYear:
-        """Complete every target race of one year, or hold it with its reason."""
+        """Complete every target race of one year, or hold it with its reason.
+
+        Raises:
+            ValueError: If a target race has a publication newer than the cutoff.
+        """
         complete: list[tuple[int, IntArray, RaceFeatures]] = []
         held = [item for item in self._held if int(item["race_id"][:4]) == year]
         for race in self._year_races(year):
             start, stop = self._bounds[race]
             entry = self._base.entry[start:stop]
             identity = str(self._races.race_id[race])
+            start_minute = int(self._races.start_minute[race])
+            singles, pairs = win_place.of_race(identity), quinella.of_race(identity)
+            for minutes in (singles.minute, pairs.minute):
+                if np.any(minutes > start_minute - self._cutoff):
+                    raise ValueError(f"race {identity} has a publication after the quote cutoff")
             features = calculate_race(
                 self._base.values[start:stop],
                 self._entries.number[entry],
-                int(self._races.start_minute[race]),
-                win_place.of_race(identity),
-                quinella.of_race(identity),
+                start_minute,
+                singles,
+                pairs,
             )
             if isinstance(features, str):
                 held.append(_hold(identity, "freeze", features))
@@ -178,6 +198,7 @@ class AsofDatamartBuilder:
                 "start": self._period[0].isoformat(),
                 "end": self._period[1].isoformat(),
             },
+            "quote_cutoff_minutes": self._cutoff,
             "snapshot": dict(snapshot),
             "history": {
                 "races": len(races),
@@ -267,6 +288,14 @@ def validate_target_period(target_start: date, target_end: date) -> None:
         raise ValueError(f"target_start must not be earlier than {FIRST_TARGET_DATE.isoformat()}")
     if target_start > target_end:
         raise ValueError("target_start must not be later than target_end")
+
+
+def validate_quote_cutoff(minutes: int) -> None:
+    """Reject a cutoff after freeze, or before the earliest publication the rules read."""
+    if not FREEZE_OFFSET_MINUTES <= minutes <= max(QUOTE_LEADS):
+        raise ValueError(
+            f"quote_cutoff_minutes must be from {FREEZE_OFFSET_MINUTES} to {max(QUOTE_LEADS)}"
+        )
 
 
 def _joined(parts: Sequence[IntArray]) -> IntArray:
