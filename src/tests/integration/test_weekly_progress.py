@@ -16,6 +16,7 @@ from jra_van_retriever.acquisition.jvlink_runner import (
     JVLinkExecutionResult,
     JVLinkToSQLiteError,
     JVLinkToSQLiteRunner,
+    JVLinkToSQLiteTerminationError,
 )
 from jra_van_retriever.acquisition.odds_archive import OddsArchive
 from jra_van_retriever.config.profiles import HistoricalOddsBatch, JVLinkProfile
@@ -1550,6 +1551,18 @@ def test_weekly_run_stops_after_jvlink_error_without_requesting_next_race(
     assert result.requested_specs == 2
     assert result.failed_specs == 2
     assert result.pending_after == 4
+
+
+def test_a_request_whose_process_may_still_write_stays_unresolved(tmp_path: Path) -> None:
+    retriever, runner = _retriever_with_staging_rows(tmp_path, JVLinkExecutionResult({}))
+    runner.execute.side_effect = JVLinkToSQLiteTerminationError("cannot confirm the end")
+
+    with pytest.raises(JVLinkToSQLiteTerminationError):
+        retriever.run(cutoff=date(2026, 10, 5))
+
+    with pytest.raises(AcquisitionBlocked, match="unresolved running request"):
+        retriever.run(cutoff=date(2026, 10, 5))
+    runner.execute.assert_called_once()
 
 
 def _retriever_with_staging_rows(

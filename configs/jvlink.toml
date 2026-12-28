@@ -111,10 +111,21 @@ setup_data_specs = []
 realtime_data_specs = ["0B31", "0B32", "0B33", "0B34", "0B35", "0B36"]
 offsets_minutes = [30, 10, 5, 2]
 late_tolerance_seconds = 60
-execution_timeout_seconds = 120
+execution_timeout_seconds = 30
 tc_check_timeout_seconds = 20
 tc_check_lead_seconds = 40
 # Minutes before the start of each race's 0B41/0B42 prediction fetch (ADR-032
 # Amendment 2). Loading rejects values outside 3-5: the fetch must start at or after the
 # reference freeze (5, ADR-037) and leave time to calculate before sales close (2).
 prediction_offset_minutes = 5
+
+# Automatic race-day run (`race-day run`, ADR-059).
+[race_day_automation]
+# One RACE retrieval waited about 80 minutes; the run starts at 06:00 JST.
+refresh_timeout_seconds = 5400
+# The service restarts by itself 5, 15 and 60 seconds after a crash.
+agent_wait_seconds = 180
+# Waits after consecutive stops without data; the next stop ends the run until its next start.
+retry_wait_seconds = [5, 30, 60]
+# The file holds only the Discord webhook URL. Keep it outside the repository.
+webhook_url_file = "~/.keiba-ai/discord-webhook-url"

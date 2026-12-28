@@ -11,6 +11,7 @@ from jra_van_retriever.acquisition.jvlink_runner import (
     JVLinkExecutionResult,
     JVLinkToSQLiteError,
     JVLinkToSQLiteRunner,
+    JVLinkToSQLiteTerminationError,
 )
 from jra_van_retriever.acquisition.odds_archive import OddsArchive, RequestedArchiveResult
 from jra_van_retriever.acquisition.setting_xml import JVLinkSettingBuilder
@@ -126,6 +127,9 @@ class HistoricalOddsRequestExecutor:
             execution = self._runner.execute(setting_path, skip_last_modified_update=True)
             archived = self._archive.archive_request(key, specs)
             return _classify_request(execution, archived)
+        except JVLinkToSQLiteTerminationError:
+            # Its process may still write, so the request stays running for --recover.
+            raise
         except JVLinkToSQLiteError as exc:
             return _RequestOutcome(
                 {spec: ("failed", "jvlink_error", counts[spec]) for spec in specs},

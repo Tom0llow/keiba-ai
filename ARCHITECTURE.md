@@ -51,6 +51,7 @@ ADR-031は、Claude CodeとCodexが協働する方法と、信頼を強制する
 ├─ CODEOWNERS                # 人間のオーナーがすべての変更を承認する
 └─ rulesets/                 # main-protectionとmain-merge-restriction
 scripts/github-app/github-app.ps1   # App JWTをインストールトークンへ交換するヘルパー
+scripts/race-day/                   # race-day runのタスクの定義と登録（ADR-059）
 ```
 
 - Claude Codeは、タスクの設計と調整、Codexの出力の検証、二系統の独立したレビューを行い、
@@ -75,7 +76,7 @@ scripts/github-app/github-app.ps1   # App JWTをインストールトークン�
 configs/                        # 既存3 TOMLとHydra実験YAML
 src/
 ├─ main.py                      # CLI組立・登録・起動
-├─ cli/                         # options/json_ioと機能別CLI
+├─ cli/                         # options/json_io/notificationと機能別CLI
 ├─ configuration/               # TOML・共通パス・DataPaths・Hydra実験設定
 ├─ data/                        # 共通データ基盤
 │  ├─ loader/                   # JSON・Parquet・SQLite物理読込
@@ -221,6 +222,7 @@ realtimeはhistoryの0B41/0B42を取得・archive後にcurrentの0B31/0B32を取
 ADR-032のrace-day-oddsは、指定日の`NL_RA_RACE`の`HassoTime`から`[race_day_odds]`の各分前に
 0B31〜0B36を1回のJVLinkToSQLite実行で取得し、既存O1/O2 archiveとは別の`ARCHIVE_CAPTURE_*`表へ保存する。
 実行は`execution_timeout_seconds`をタイムアウトとするrace-day-odds専用のrunnerで行い、タイムアウトは`failed/jvlink_error`とする。
+runnerは標準出力がTTYかどうかによらず同じ経路で実行し、どの例外でも子プロセスをkillして終了を確かめる（ADR-059）。
 ADR-032 Amendment 2（ADR-037）により、`prediction_offset_minutes`があるときは各レースに予測用の取得を1件加える。発走のその分前（リポジトリの値5＝freeze）に`[realtime_history]`の0B41/0B42を取得し、同じ予定時刻の0B31〜0B36の取得より先に実行する。時系列はレースキーを確かめて`ARCHIVE_O1`/`ARCHIVE_O2`へ全行の重複除去で保存し、終了状態になるたびにロックを持ったまま、CLIから受け取ったpublisher（`SnapshotBuilder.update_race`）でレース別のParquetを公開する。公開の失敗は取得記録のreasonへ追記し、その日の取得は続ける。
 `JVOpen`/`JVRTOpen`が`-211`または`-303`を返した取得は記録した後に残りの取得を実行せず終了し、stderrへ`race-day-odds stopped: <stop_reason>; see docs/race-day-operation.md`を出し、要約のJSONと終了コード1を返す（`--date`で起動し直したとき、予定時刻を過ぎた取得は`skipped_late`になる）。
 
@@ -229,9 +231,15 @@ ADR-032 Amendment 2（ADR-037）により、`prediction_offset_minutes`がある
 | workflows/race_day_odds_plan.py | 取得予定の純粋な計画（種類`capture`/`prediction`）、発走時刻変更のTC行からの変更後の発走時刻・繰上げ・採用の記録の計算と`capture`の再計画（ADR-049）、遅延判定、ADR-013と同じ規則の結果分類、`JVOpen`/`JVRTOpen`の`-211`・`-303`（`JVLinkAgent`の停止）の判定。 |
 | workflows/race_day_odds.py | 起動時復旧（`--recover`も使う公開の`recover`）、実行XMLの起動時検証、未処理の予定から最も早い時点を選ぶ待機、各時点の前のTC確認（`0B14`）と未完了のオッズ取得の再計画、繰上げのレースの予測用の取得の`held`、ロック内の1件ずつの取得の組立（XMLの生成は`running`の確定より前）、`-211`・`-303`の取得を記録した後の停止と停止理由の返却。時計とsleepは注入可能。 |
 | acquisition/odds_archive.py | 取得用stagingの検証付き退避・初期化（0B31/0B41が共有する`RT_O1`などは1回だけ）、取得記録`ARCHIVE_CAPTURE_LOG`（24列の表への`effective_start_at`の追加）、TC確認の記録`ARCHIVE_TC_CHECK_LOG`と変更の蓄積`ARCHIVE_TC_INFO`、`0B14`の受け皿の表の削除、DataSpec別SAVEPOINTでのarchive（予測用の0B41/0B42は複数行の時系列として`ARCHIVE_O1`/`O2`へ）、種類ごとの終了済みの判定。 |
-| acquisition/acquisition_lock.py | 取得記録の`running`行がある間、全取得モードを拒否する。race-day-oddsの起動時復旧と`--recover`だけが解除する。 |
+| acquisition/acquisition_lock.py | 取得記録の`running`行がある間、全取得モードを拒否する。race-day-oddsの起動時復旧と`--recover`だけが解除する。1日を通した`RaceDayRunLock`（ADR-059）をrace-day-oddsが持つ間、ほかの取得と完全なParquet出力を拒否する。`publication_lock`は`preprocess rebuild`のロックで、JV-Linkの設定も台帳も使わない。 |
 | acquisition/setting_xml.py | 実行XMLの生成と、生成した実時間XMLが対象のDataSpecとレースキー（TC確認では日付のキー）を有効にしていることの検証。 |
 | progress/raw_observation.py | 指定日の`NL_RA_RACE`のキー・区分・発走時刻の読取。 |
+| workflows/race_day_automation.py | ADR-059の`race-day run`の1回の実行。復旧、出馬表の更新、開催日の判定、`JVLinkAgent.exe`を待つこと、停止と再開、完了の判定、通知の種類と再送。取得・時計・待機・通知は引数で受け取る。 |
+| progress/race_day_state.py | 1日の状態と最後に成功した更新（`refresh.json`）のJSONの原子的な保存と読込。読めないファイルは`.invalid`へ退避する。 |
+| acquisition/windows_process.py | `tasklist`による、イメージ名のプロセスの有無の確認。わからない場合は例外とする。 |
+
+ADR-059の自動の実行は、`scripts/race-day/`のタスクの定義に従ってWindowsのタスクスケジューラが5分ごとに起動する。
+`race-day run`は`RaceDayRunLock`を持って1日を受け持ち、予定したすべての取得に終了状態の記録があるときだけ完了とする。
 
 3連複・3連単の子表のarchiveは、親表の`headDataKubun`/`HappyoTime`を列として加え、全列`TEXT`とする。
 同じ`HappyoTime`で行集合が異なる取得は`happyo_conflict`として退避する。`running`の確定後の書込み失敗では
@@ -444,7 +452,7 @@ ADR-053は、バックテストの設定とreportの任意の`sizing`（省略�
 
 ## CLI
 
-main.pyはTyperの組立・登録・起動だけを行う。cli/options.pyとcli/json_io.pyは共通option、JSON境界、構造化エラー、
+main.pyはTyperの組立・登録・起動だけを行う。cli/options.py・cli/json_io.py・cli/notification.pyは共通option、JSON境界、構造化エラー、外部への通知、
 各機能CLIは対応機能の引数検証、実行、表示と終了を所有する。下位機能はCLIやTyperをimportしない。
 importとhelpは設定や入力を読まず、取得資源を作らない。
 model prepare-inputはcli/model_projection.pyがHydra必須parameters/selected_columnsと正規化観測を読み、
@@ -473,6 +481,8 @@ CLIは出力先がいずれかの入力と同じファイルを指す場合、�
 ADR-037の`datamart build-reference-prediction-live`も同じモジュールが、同じ検証の後に完全snapshotのRA/SE/HC/WC/UMだけを固定し、対象日を朝に一度だけ準備する。その後、freezeの早い順に`--poll-interval-seconds`ごとにレース別のversionを`read_race_version`で読み、同じ`capture_id`の0B41・0B42がともに`archived`で開始がfreeze以上の取得があれば、そのレースを計算して`<output>/<race_id>/`へ公開する。取得の失敗は即座に、freezeから`--deadline-seconds`（180以下）を過ぎても取得が公開されないレースと、発売締切（freezeの180秒後）より後に初めて取得を見つけたレースは計算せずに保留する。レースごとの結果はstdoutへ1行のJSON、進捗と要約はstderrへ出す。準備・計算・公開の失敗は終了コード1、Ctrl+Cは130で、公開済みのレースは残し、作成中のstagingは残さない。JV-Linkの実行とraw DBへのアクセスはしない。
 ADR-060の`datamart build-asof`はcli/asof_datamart.pyが、固定snapshotの7表を固定し、`FixedSnapshot.read_table`と`PublicationReader`の`scan_table`・`read_pairs_table`でArrowの表のまま読み、年ごとに発表を選んで計算・保存する。調整する値がないので設定を読まない。出力・進捗・終了コードの規則は`build-reference`と同じである。importとhelpは計算のモジュールを読まない。
 `--retrieve --mode=race-day-odds`は、予測用の取得の公開のために`SnapshotBuilder.update_race`をpublisherとして渡す。
+`race-day run`（cli/race_day.py、ADR-059）も同じpublisherを渡し、出力を`<jvlink_runtime_dir>/race-day/logs/`の日ごとのログへ書く。
+通知はcli/notification.pyが、リポジトリの外のファイルにあるDiscordのWebhookへ送る。URLは画面・ログ・例外に出さない。
 ADR-062の`model predict-stages-yearly`と`model evaluate-stages`はcli/stage_models.pyが、configuration/stage_models.pyで合成した`configs/stage_models/`の設定を読む。前者は、SHA-256で固定したdatamartの特徴量と、最後の購入年より前のラベルだけを読み、`predictions.parquet`（と、古いオッズの版の`delayed_predictions.parquet`）・`manifest.json`を公開する。後者は、予測とdatamartをSHA-256で照合し、`score_years`のラベルだけを開いて`report.json`を公開する。どちらも損失を標準出力・進捗に出さない。出力・進捗・終了コードの規則は`build-reference`と同じである。importとhelpは、設定・計算のモジュールとLightGBMを読まない。
 `model evaluate-pl`はcli/pl_evaluation.pyが、configuration/pl_evaluation.pyで合成した`configs/pl_evaluation/`の
 設定と`processed_root`を読み、datamart manifestの`snapshot_id`で固定snapshotの`NL_RA_RACE`を期間・venue限定で

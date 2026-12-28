@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -124,6 +126,42 @@ def main(
         )
     if not retrieve:
         raise typer.BadParameter("--mode requires --retrieve")
+    with _one_line_refusal():
+        _run_mode(
+            mode,
+            race,
+            data_spec,
+            data_config,
+            jvlink_config,
+            plan_only=plan_only,
+            recover=recover,
+            confirm_provider_missing=confirm_provider_missing,
+        )
+
+
+@contextmanager
+def _one_line_refusal() -> Iterator[None]:
+    """Report a refused raw database lock as one line and exit code 1."""
+    try:
+        yield
+    except AcquisitionBlocked as exc:
+        typer.echo(f"retrieval refused: {_one_line(exc)}", err=True)
+        raise typer.Exit(code=1) from None
+
+
+def _run_mode(
+    mode: str | None,
+    race: _RaceOptions,
+    data_spec: list[str] | None,
+    data_config: Path,
+    jvlink_config: Path,
+    *,
+    plan_only: bool,
+    recover: bool,
+    confirm_provider_missing: bool,
+) -> None:
+    odds_options = bool(plan_only or recover or confirm_provider_missing or data_spec)
+    retrieval_options = odds_options or race.specified
     if mode in {"historical-basic", "latest"}:
         if retrieval_options:
             raise typer.BadParameter("odds-only options require --mode historical-odds")
@@ -312,8 +350,13 @@ def retrieve_latest(
     jvlink_config: JVLinkConfigOption = Path("configs/jvlink.toml"),
 ) -> None:
     """Retrieve latest raw data and refresh the complete Parquet snapshot."""
-    _retriever(data_config, jvlink_config).retrieve_latest()
-    tables = SnapshotBuilder.from_toml(data_config).update()
+    tables: dict[str, int] = {}
+
+    def publish() -> None:
+        tables.update(SnapshotBuilder.from_toml(data_config).update())
+
+    # The complete output stays under the lock: its long read blocks raw writers (ADR-059).
+    _retriever(data_config, jvlink_config).retrieve_latest(publish)
     typer.echo("latest race data retrieved")
     typer.echo(f"processed snapshot published: {len(tables)} tables")
 
@@ -354,15 +397,9 @@ def retrieve_race_day_odds(
     }
 
     def report(capture: CaptureReport) -> None:
-        statuses = " ".join(
-            f"{spec}={result.status}" for spec, result in sorted(capture.results.items())
-        )
         for result in capture.results.values():
             partial_summary[result.status] += 1
-        typer.echo(
-            f"race-day-odds capture {capture.capture_id} {capture.race_key} "
-            f"-{capture.offset_minutes}m {statuses}"
-        )
+        typer.echo(capture.describe())
 
     def recovered(count: int) -> None:
         partial_summary["interrupted"] += count

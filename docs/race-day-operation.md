@@ -4,7 +4,7 @@
 
 開催日の各レースの参考特徴量とJRA平地重賞のPL確率、重賞の0円の購入案を、発走前に公開するための手順である（ADR-041、ADR-045、ADR-046）。実行順序は、前日の夜の`latest`、当日のrace-day-odds、特徴量の常駐CLI、予測の常駐CLI、購入案の常駐CLIとする。
 
-この手順は人が実行する。race-day-odds、特徴量・予測・購入案の常駐CLI、購入の記録（`model record-purchases`）を自動化せず、race-day-oddsと常駐CLIは別々の端末から順に起動する。購入案の提示額は常に0円で、参考額（`reference_stake_yen`）を購入の根拠にしない。freezeは発走5分前、提示期限は発売締切（発走2分前）である。発売締切の後に計算した予測は`after_sales_close: true`として記録されるが、購入の判断には使わない。
+race-day-oddsは、登録したタスクが自動で起動する（[ADR-059](decisions/ADR-059-run-race-day-captures-automatically-and-recover-from-stops.md)、「取得の自動化」の節）。特徴量・予測・購入案の常駐CLI、前日の夜の`latest`、購入の記録（`model record-purchases`）は自動化せず、人が別々の端末から順に起動する。購入案の提示額は常に0円で、参考額（`reference_stake_yen`）を購入の根拠にしない。freezeは発走5分前、提示期限は発売締切（発走2分前）である。発売締切の後に計算した予測は`after_sales_close: true`として記録されるが、購入の判断には使わない。
 
 ## 前提
 
@@ -18,9 +18,66 @@
 
 学習用datamartのmanifestの値は`--reference-datamart-manifest-sha256`へ、PLモデルのmanifestの値は`--pl-model-manifest-sha256`へ渡す。購入案の常駐CLIには、その年の推定器（`model fit-betting-estimator`の出力）のパスと、その`manifest.json`のSHA-256（`--estimator-manifest-sha256`）も渡す。推定器は年に1回、開催日より前に作る（[年次の再学習手順](retraining-operation.md)、README「当日の購入案の推定器を年ごとに保存する」）。年の違う推定器では起動しない。推定器を計測したPLの評価のvariantとPLモデルのvariantの名前が違う組み合わせでも起動しない（[ADR-051](decisions/ADR-051-add-calculated-card-and-history-columns-as-the-default-inputs.md)）。購入案の常駐CLIには、実購入額の台帳（`model record-purchases`が書くJSON Lines）のパスも`--ledger`で渡す。台帳は個人の購入履歴なので、git対象外の`data/`の下（例: `data/purchases/ledger.jsonl`）かリポジトリの外に置く。特徴量と予測のCLIには、前日の夜に`latest`が公開して控えた同じsnapshotのIDを、それぞれ`--snapshot-id`で渡す。race-day-oddsは`--snapshot-id`を受け取らない。
 
+## 取得の自動化
+
+### 最初に1回だけ行う準備
+
+運用に使うcheckoutで、人が行う。
+
+1. DiscordのWebhookのURLだけを、`configs/jvlink.toml`の`webhook_url_file`のファイル（既定は`~/.keiba-ai/discord-webhook-url`）に書く。URLは送信の権限そのものなので、リポジトリ、ログ、チャットに書かない。
+2. 通知が届くことを確かめる。
+
+```powershell
+uv run python src/main.py race-day test-notification
+```
+
+3. PCが自動でスリープしないようにする（`powercfg /change standby-timeout-ac 0`）。タスクは06:00にPCを起こすが、その後のスリープは防がない。
+4. 管理者として起動したPowerShellで、サービスの回復設定を入れ、タスクを登録する。
+
+```powershell
+sc.exe failure JVLinkAgent reset= 86400 actions= restart/5000/restart/15000/restart/60000
+pwsh -NoProfile -File scripts/race-day/register-task.ps1
+```
+
+`-PrintOnly`を付けると、登録せずに定義を表示する。登録の後に、checkoutの場所や`.venv`を変えたら登録し直す。
+
+### 開催日の動き
+
+- 毎日06:00から5分ごとに起動する。出馬表を更新し、今日のレースがあれば取得を始める。土日に今日のレースがなければ、そのことを通知する。開催のない日も、判定のために出馬表の更新は行う。
+- 今日の出馬表があり、**前日17:00以後に開始した**`latest`が成功していれば、出馬表は更新しない。17:00より前に開始した`latest`は数えないので、朝の更新で発走時刻が変わると、前日夜のsnapshotと食い違うことがある。
+- 開始・終了・停止・再開が通知される。**開催日の朝に開始の通知が来なければ異常である。** PCの電源、タスクの状態、ログを確かめる。
+- PCが別の理由で再起動しても、サインインを待たずに残りから続ける。このセッションでJV-Linkが動くかは、開催のない日に確かめておく。動かなければ、`-LogonType Interactive`で登録し直す（この場合、再起動の後はサインインするまで止まる）。
+- 取得の間は、`latest`、`preprocess rebuild`、ほかの取得モード、手動のrace-day-oddsは始まらない。
+
+| 通知 | 対応 |
+| --- | --- |
+| 停止 | サービス`JVLinkAgent`を確かめる。直らなければPCを再起動する。再起動の後は、数分で残りから再開する。特徴量・予測・購入案の常駐CLIは自動では戻らないので、「失敗時の対応」の手順で新しい`--output`を指定して起動し直す |
+| 出馬表を更新できず、開催日か判定できない | 開催日なら、JV-Linkの設定画面が開くことを確かめる。5分ごとに再試行する |
+| ほかの取得かParquetの出力が動いているか、historical-oddsの復旧が必要 | 動いている処理が終われば自動で始まる。何も動いていなければ、`--retrieve --mode=historical-odds --recover`で復旧する。このコマンドは、復旧の後も残りの過去のオッズの取得と完全なParquet出力を続け、その間は当日の取得が始まらない。`Starting complete Parquet rebuild`と表示されたら、Ctrl+Cで止めてよい（出力は開催の後にやり直す）。その前に止めると、もう一度復旧が要る |
+| 土日なのに、出馬表に今日のレースがない | 開催日でなければ何もしない。開催日なら、出馬表の更新が失敗している。JV-Linkの設定画面が開くことを確かめて原因を直し、その日の状態のファイル（下の`<YYYYMMDD>.json`）を削除する。5分以内の次の起動が、更新と判定をやり直す |
+| 前の取得の後始末ができない | JVLinkToSQLiteが動いたままなら終了させる |
+| 取得の設定に誤りがある | ログの`race-day setup failed`の行を見て、`configs/jvlink.toml`とseedの設定ファイルを直す |
+| 想定外のエラー | ログのtracebackを見る。`FileNotFoundError`なら、JVLinkToSQLiteとraw DBの場所を確かめる |
+
+ログは`data/runtime/jvlink/race-day/logs/run-<YYYYMMDD>.log`、その日の状態は`data/runtime/jvlink/race-day/<YYYYMMDD>.json`にある。
+
+### 止める・戻す
+
+タスクを無効にしても、すでに動いている取得は止まらない。止めるだけでは、次の起動で再び始まる。管理者のPowerShellで、無効にしてから止め、何も残っていないこと（最後の行が何も出さないこと）を確かめる。
+
+```powershell
+Disable-ScheduledTask -TaskPath '\keiba-ai\' -TaskName race-day-run
+Stop-ScheduledTask -TaskPath '\keiba-ai\' -TaskName race-day-run
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main\.py race-day' -or $_.Name -eq 'JVLinkToSQLite.exe' }
+```
+
+プロセスが表示されたら、`Stop-Process -Id <ProcessId>`で終了させ、最後の行をもう一度実行する。
+
+再び自動にするときは`Enable-ScheduledTask`を同じ引数で実行する。登録を消すときは、止めた後に`pwsh -NoProfile -File scripts/race-day/register-task.ps1 -Unregister`を実行する。消した後は、次の節からの手順でrace-day-oddsを手で起動する。運用のcheckoutを更新・切り戻しするときも、先にこの手順で止める。
+
 ## 前日の夜
 
-当日のrace-day-oddsが最後の要約を出して終了したことを確かめてから（その日に開催がなければ、race-day-oddsの終了の確認は不要）、翌日の開催日のために`latest`を実行する。実行中はパイプやリダイレクトを使わない。開始・終了時刻と、新しく公開されたCURRENTのIDを控える。
+当日の取得の終了の通知（手で起動した場合は、race-day-oddsの最後の要約）を確かめてから、翌日の開催日のために`latest`を実行する。その日に開催がなければ、この確認は不要である。当日の朝の更新を省くため、17:00より後に始める。取得が終わる前に実行すると、何も変えずに終了コード1で終わる。開始・終了時刻と、新しく公開されたCURRENTのIDを控える。
 
 ```powershell
 $t0 = Get-Date; uv run python src/main.py --retrieve --mode=latest; $t1 = Get-Date; "$t0 -> $t1 ($(($t1 - $t0).TotalSeconds) s)"
@@ -52,7 +109,7 @@ Get-Content data/processed/CURRENT
 
 ### 端末1: race-day-odds
 
-最初の取得より前に起動する。race-day-oddsはJVLinkToSQLiteを起動するため、端末から直接実行し、パイプやリダイレクトを使わない。起動が遅れると、それより前の取得は`skipped_late`になる。
+自動化していれば、この端末は使わない。開始の通知を確かめて、端末2へ進む。手で起動する場合は、「止める・戻す」の手順でタスクを止めてから、最初の取得より前に次を実行する。起動が遅れると、それより前の取得は`skipped_late`になる。
 
 ```powershell
 uv run python src/main.py --retrieve --mode=race-day-odds --date <開催日>
@@ -148,7 +205,7 @@ uv run python src/main.py model record-purchases --ledger data/purchases/ledger.
 
 2026-11-14・15の計測では、予測用の取得は約1秒、特徴量の準備は64〜85秒、freezeの5〜6秒後に特徴量を公開した。重賞の予測は、2026-11-15にfreezeの約6秒後、発売締切の約174秒前に公開した。前日夜の`latest`は全体で約76分だった。詳細は[当日の運用の実測](experiments/race-day-operation.md)に記録する。
 
-race-day-oddsの実行中は、`latest`、`preprocess rebuild`、対象日の`--mode=realtime`を実行しない。完全Parquetの出力を重ねると、取得の書込みが`database is locked`で失敗し、取得が欠けるか停止する。
+race-day-oddsの実行中は、`latest`、`preprocess rebuild`、ほかの取得モードを始めようとしても、何も変えずに終了コード1で終わる（ADR-059）。反対に、これらが動いている間は取得を始められないので、当日の朝までに終わらせる。`--mode=historical-odds --plan-only`も実行中は始まらない。先に始めた`--plan-only`は取得の開始を止めないが、読み終わるまで取得の記録を妨げるので、同じく当日の朝までに終わらせる。
 
 ## 終わり方
 
@@ -161,8 +218,9 @@ race-day-oddsの実行中は、`latest`、`preprocess rebuild`、対象日の`--
 
 ## 失敗時の対応
 
+- 自動化している場合、取得は自動で再開する。通知への対応は「取得の自動化」の節に従い、以下のうちrace-day-oddsを起動し直す手順は行わない。PCを再起動した後の常駐CLIの起動と、`features_not_published`の調べ方は、自動化していても同じである。
 - race-day-oddsが途中で止まった場合は、`--recover`で`running`の取得を`interrupted`にしてから、`--date <開催日>`で再起動する。常駐CLIを再起動する場合は、新しい`--output`を指定し、後に続く常駐CLIの`--features-root`・`--predictions-root`を端末3・4の節のとおりに付け替える。
-- `JVOpen`/`JVRTOpen`が`-211`や`-303`を返す場合: race-day-oddsはその取得を記録した後、残りの取得を実行せずに終了し、stderrに`race-day-odds stopped: <stop_reason>; see docs/race-day-operation.md`の1行を出してstdoutに要約のJSONを出す。終了コードは1であり、人がrace-day-oddsを止める必要はない。停止を検知した取得そのものは、`execution_timeout_seconds`の上限（120秒）まで待つことがある。2026-11-14・15の原因は、JV-Linkのサービス`JVLinkAgent`の異常終了だった。JV-Link側の不具合であり、JRA-VANも同じ事象を確認している。サービス停止後は`JVOpen -211`が返り、その後の取得で`-303`が続く。`Get-Service JVLinkAgent`が`Stopped`を示すことと、WindowsのApplicationログに`JVLinkAgent.exe`のApplication Errorがあることを確認する。JV-Linkを使うのはrace-day-oddsだけで、特徴量・予測・購入案の常駐CLIはJV-Linkを使わない。特徴量・予測・購入案の常駐CLIは動かしたままにする。管理者として起動したPowerShellで`Start-Service JVLinkAgent`を試す（実機の運用PCではまだ試していない）。JV-Linkの設定画面が開くことを確認し、開かない場合またはサービスが起動しない場合はPCを再起動する。PCを再起動しない場合は、race-day-oddsだけを`--date <開催日>`で起動し直す。PCを再起動した場合は、race-day-oddsと特徴量・予測・購入案の常駐CLIを起動し直す。常駐CLIは新しい`--output`を指定し、予測CLIと購入案CLIの`--features-root`には特徴量CLIの新しい出力先、購入案CLIの`--predictions-root`には予測CLIの新しい出力先を指定する。購入案CLIの`--ledger`は同じ台帳のパスのまま使う。race-day-oddsは`--date <開催日>`で起動すると、開始時に`running`の取得を復旧する。サービスキーは記録しない。エラーコード、最後の取得、停止・復旧の時刻を残す。
+- `JVOpen`/`JVRTOpen`が`-211`や`-303`を返す場合: race-day-oddsはその取得を記録した後、残りの取得を実行せずに終了し、stderrに`race-day-odds stopped: <stop_reason>; see docs/race-day-operation.md`の1行を出してstdoutに要約のJSONを出す。終了コードは1であり、人がrace-day-oddsを止める必要はない。停止を検知した取得そのものは、`execution_timeout_seconds`の上限（30秒）まで待つことがある。2026-11-14・15の原因は、JV-Linkのサービス`JVLinkAgent`の異常終了だった。JV-Link側の不具合であり、JRA-VANも同じ事象を確認している。サービス停止後は`JVOpen -211`が返り、その後の取得で`-303`が続く。`Get-Service JVLinkAgent`が`Stopped`を示すことと、WindowsのApplicationログに`JVLinkAgent.exe`のApplication Errorがあることを確認する。JV-Linkを使うのはrace-day-oddsだけで、特徴量・予測・購入案の常駐CLIはJV-Linkを使わない。特徴量・予測・購入案の常駐CLIは動かしたままにする。管理者として起動したPowerShellで`Start-Service JVLinkAgent`を試す（実機の運用PCではまだ試していない）。JV-Linkの設定画面が開くことを確認し、開かない場合またはサービスが起動しない場合はPCを再起動する。PCを再起動しない場合は、race-day-oddsだけを`--date <開催日>`で起動し直す。PCを再起動した場合は、race-day-oddsと特徴量・予測・購入案の常駐CLIを起動し直す。常駐CLIは新しい`--output`を指定し、予測CLIと購入案CLIの`--features-root`には特徴量CLIの新しい出力先、購入案CLIの`--predictions-root`には予測CLIの新しい出力先を指定する。購入案CLIの`--ledger`は同じ台帳のパスのまま使う。race-day-oddsは`--date <開催日>`で起動すると、開始時に`running`の取得を復旧する。サービスキーは記録しない。エラーコード、最後の取得、停止・復旧の時刻を残す。
 - `features_not_published`は、特徴量の計算が遅れた場合だけでなく、予測用の取得が`jvlink_error`などで失敗した場合や、繰上げで`held`になった場合（特徴量のログの`race_day_fetch_held: start_moved_earlier`）にも起きる。予測のログだけで判断せず、特徴量のログの保留理由（`race_day_fetch_failed: ...`など）と取得記録を照合する。
 
 ## 発走時刻の変更への追従を切り戻すとき
@@ -171,7 +229,7 @@ ADR-049の実装の前のコードへ戻すときは、取得記録の追加の�
 （24列）を厳密に検査するため、列が残っていると取得を拒否する。raw DBの複製を戻すと、その後の開催日の取得（発走の後には
 取り直せない）を失うので戻さない。
 
-1. race-day-odds、`latest`、historical-odds、`--mode=realtime`、`preprocess rebuild`が動いていないことを確かめる。
+1. 「止める・戻す」の手順で自動の取得を止め、race-day-odds、`latest`、historical-odds、`--mode=realtime`、`preprocess rebuild`が動いていないことを確かめる。
 2. `uv run python -c "import sqlite3; print(sqlite3.sqlite_version)"`が3.35以上であることを確かめる。
 3. `data/raw/race.db`を複製する。
 4. 次を実行し、列の並びが24列に戻ったことと、行数が変わらないことを確かめる。
@@ -194,4 +252,4 @@ uv run python -c "import sqlite3; c=sqlite3.connect('data/raw/race.db'); n=c.exe
 
 ## 自動化しないこと
 
-前日の夜の`latest`、当日のrace-day-odds、特徴量の常駐CLI、予測の常駐CLI、購入案の常駐CLIは、人が別々の端末から順に起動する。購入の記録と確認も人が行う。起動スクリプトや自動集計はこの手順の対象外である。
+前日の夜の`latest`、特徴量の常駐CLI、予測の常駐CLI、購入案の常駐CLIは、人が別々の端末から順に起動する。購入、購入の記録と確認、PCの再起動も人が行う。

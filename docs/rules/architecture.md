@@ -153,8 +153,14 @@ coherent responsibility and have a name that describes that responsibility.
   `model propose-bets-live` only reads it.
 - Preserve acquisition locks and ledger/quarantine/reset/recovery/publication ordering.
   See ADR-025 and `docs/refactoring-pr21.md` for the complete responsibility mapping.
-- Share option definitions through `cli/options.py` and generic CLI JSON handling
-  through the public functions in `cli/json_io.py`. Functional CLI modules must not
+- ADR-059's race-day decisions and retries belong to
+  `jra_van_retriever/workflows/race_day_automation.py`, which receives acquisition, the clock
+  and notices as callables. `RaceDayRunLock` covers a whole day; every other user of the raw
+  database checks it after taking `AcquisitionLock`, and a long read without that lock
+  (`historical-odds --plan-only`) checks it first.
+- Share option definitions through `cli/options.py`, generic CLI JSON handling through the
+  public functions in `cli/json_io.py`, and external notices through `cli/notification.py`,
+  which alone reads the webhook address and never shows it. Functional CLI modules must not
   import siblings for private factories or command registration.
 - Keep public interfaces as small as the current callers require.
 
