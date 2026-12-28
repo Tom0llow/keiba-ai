@@ -19,6 +19,10 @@ _JVLINK_OPEN_APIS = frozenset({"JVOpen", "JVRTOpen"})
 JVLINK_AGENT_DOWN_RETURNCODES = frozenset({-211, -303})
 
 
+class NoEligibleRacesError(ValueError):
+    """Report that the raw database has no JRA race to capture on the date."""
+
+
 type CaptureKind = Literal["capture", "prediction"]
 # A prediction fetch runs before a capture planned at the same instant (ADR-032 Amendment 2).
 _KIND_RANK: dict[str, int] = {"prediction": 0, "capture": 1}
@@ -101,7 +105,7 @@ def plan_captures(
                 )
             )
     if not captures:
-        raise ValueError(f"no eligible JRA races found for {race_date.isoformat()}")
+        raise NoEligibleRacesError(f"no eligible JRA races found for {race_date.isoformat()}")
     return tuple(
         sorted(
             captures,

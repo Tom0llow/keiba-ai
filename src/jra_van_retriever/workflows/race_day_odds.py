@@ -16,6 +16,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -24,11 +25,13 @@ from domain.race_key import RaceKey
 from jra_van_retriever.acquisition.acquisition_lock import (
     AcquisitionBlocked,
     AcquisitionLock,
+    RaceDayRunLock,
 )
 from jra_van_retriever.acquisition.jvlink_runner import (
     JVLinkExecutionResult,
     JVLinkToSQLiteError,
     JVLinkToSQLiteRunner,
+    JVLinkToSQLiteTerminationError,
 )
 from jra_van_retriever.acquisition.odds_archive import CaptureResult, OddsArchive
 from jra_van_retriever.acquisition.setting_xml import (
@@ -49,6 +52,7 @@ from jra_van_retriever.config.validation import (
 from jra_van_retriever.progress.raw_observation import read_race_day_races
 from jra_van_retriever.workflows.race_day_odds_plan import (
     CapturePlan,
+    NoEligibleRacesError,
     adopted_starts,
     classify_capture,
     earlier_start_races,
@@ -77,15 +81,32 @@ class CaptureReport:
     race_key: RaceKey
     offset_minutes: int
     results: dict[str, CaptureResult]
+    # Whether JV-Link reported a stopped agent; other DataSpecs may be archived already.
+    agent_down: bool = False
+
+    def describe(self) -> str:
+        """Return the capture as one output line."""
+        statuses = " ".join(
+            f"{spec}={result.status}" for spec, result in sorted(self.results.items())
+        )
+        return (
+            f"race-day-odds capture {self.capture_id} {self.race_key} "
+            f"-{self.offset_minutes}m {statuses}"
+        )
 
 
 @dataclass(frozen=True)
 class RaceDayOddsRunResult:
-    """Return emitted captures and the final per-DataSpec status counts."""
+    """Return emitted captures and the final per-DataSpec status counts.
+
+    ``remaining`` counts the day's planned captures without a final log record: captures
+    that were not run, that could not be recorded, or that are still ``running``.
+    """
 
     captures: tuple[CaptureReport, ...]
     summary: dict[str, int]
     stop_reason: str | None = None
+    remaining: int = 0
 
     @property
     def failed(self) -> bool:
@@ -154,8 +175,17 @@ class RaceDayOddsRetriever:
         reporter: Callable[[CaptureReport], None] | None = None,
         recovery_reporter: Callable[[int], None] | None = None,
         publisher: RacePublisher | None = None,
+        max_consecutive_failures: int | None = None,
+        resuming: bool = False,
+        run_lock_held: bool = False,
     ) -> RaceDayOddsRunResult:
         """Recover interrupted work, then execute the planned captures in time order.
+
+        The whole run holds ``RaceDayRunLock``; a caller that already holds it passes
+        ``run_lock_held``. With ``max_consecutive_failures`` the run also stops after that
+        many executed captures in a row returned no data (ADR-059); with ``resuming`` one is
+        enough until a capture archives data. A caller that sets either must start the
+        remaining captures again.
 
         Before each time point (``tc_check_lead_seconds`` earlier) a 0B14 check reads
         announced start-time changes; unfinished odds captures move to the changed start,
@@ -167,29 +197,42 @@ class RaceDayOddsRetriever:
         whatever its status, while the acquisition lock is held; its failure never stops
         the day.
         """
-        interrupted = self.recover()
+        if max_consecutive_failures is not None and max_consecutive_failures <= 0:
+            raise ValueError("max_consecutive_failures must be positive")
+        with nullcontext() if run_lock_held else RaceDayRunLock(self._database):
+            return self._retrieve(
+                race_date,
+                reporter=reporter,
+                recovery_reporter=recovery_reporter,
+                publisher=publisher,
+                max_consecutive_failures=max_consecutive_failures,
+                resuming=resuming,
+            )
+
+    def _retrieve(
+        self,
+        race_date: date,
+        *,
+        reporter: Callable[[CaptureReport], None] | None,
+        recovery_reporter: Callable[[int], None] | None,
+        publisher: RacePublisher | None,
+        max_consecutive_failures: int | None,
+        resuming: bool,
+    ) -> RaceDayOddsRunResult:
+        interrupted = self.recover(within_race_day_run=True)
         if recovery_reporter is not None:
             recovery_reporter(interrupted)
-        rows = read_race_day_races(self._database, race_date)
-        all_plans = plan_captures(
-            rows,
-            race_date,
-            self._profile.offsets_minutes,
-            prediction_offset_minutes=self._profile.prediction_offset_minutes,
-        )
+        all_plans = self._plan(race_date)
         key_prefix = (f"{race_date:%Y}", f"{race_date:%m%d}")
         # A restart (the recovery path) must not re-run or re-log finished captures.
-        finished = self._archive.finished_capture_keys(key_prefix)
-        pending = [
-            plan
-            for plan in all_plans
-            if (plan.race_key.race_id, str(plan.offset_minutes), plan.kind) not in finished
-        ]
+        pending = self._unfinished(all_plans, key_prefix)
         card_starts = {plan.race_key.race_id: plan.scheduled_start_at for plan in all_plans}
         reports: list[CaptureReport] = []
         summary = dict.fromkeys(_CAPTURE_STATUSES, 0)
         summary["interrupted"] = interrupted
         stop_reason: str | None = None
+        consecutive_failures = 0
+        failure_limit = 1 if resuming else max_consecutive_failures
         # Time points already covered by a TC check (or a recorded skip); a time point
         # moved by re-planning is examined again (ADR-049).
         checked_time_points: set[datetime] = set()
@@ -268,7 +311,73 @@ class RaceDayOddsRetriever:
                 if step.stop:
                     stop_reason = step.stop_reason
                     break
-        return RaceDayOddsRunResult(tuple(reports), summary, stop_reason)
+                statuses = {result.status for result in step.report.results.values()}
+                if "archived" in statuses:
+                    failure_limit = max_consecutive_failures
+                if statuses & {"archived", "no_data"}:
+                    consecutive_failures = 0
+                elif "failed" in statuses:
+                    consecutive_failures += 1
+                if consecutive_failures == failure_limit:
+                    stop_reason = (
+                        f"{consecutive_failures} captures in a row returned no data; "
+                        "remaining captures were not run"
+                    )
+                    break
+        return RaceDayOddsRunResult(
+            tuple(reports), summary, stop_reason, self._remaining(all_plans, key_prefix)
+        )
+
+    def plans(self, race_date: date) -> tuple[CapturePlan, ...]:
+        """Return the date's planned captures, or none when it has no JRA race."""
+        try:
+            return self._plan(race_date)
+        except NoEligibleRacesError:
+            return ()
+
+    def pending(self, race_date: date) -> tuple[CapturePlan, ...]:
+        """Return the captures without a final log record, at their announced times.
+
+        Like a run, this moves odds captures by the archived start-time changes (ADR-049).
+        """
+        key_prefix = (f"{race_date:%Y}", f"{race_date:%m%d}")
+        plans = self.plans(race_date)
+        card_starts = {plan.race_key.race_id: plan.scheduled_start_at for plan in plans}
+        changed = effective_starts(self._archive.tc_rows(key_prefix), card_starts)
+        return replan(self._unfinished(plans, key_prefix), changed)
+
+    def is_late(self, plan: CapturePlan, at: datetime) -> bool:
+        """Return whether a run would only record the capture as late at this time."""
+        return is_capture_late(plan.planned_at, at, self._profile.late_tolerance_seconds)
+
+    def _unfinished(
+        self, plans: tuple[CapturePlan, ...], key_prefix: tuple[str, str]
+    ) -> list[CapturePlan]:
+        finished = self._archive.finished_capture_keys(key_prefix)
+        return [
+            plan
+            for plan in plans
+            if (plan.race_key.race_id, str(plan.offset_minutes), plan.kind) not in finished
+        ]
+
+    def _plan(self, race_date: date) -> tuple[CapturePlan, ...]:
+        return plan_captures(
+            read_race_day_races(self._database, race_date),
+            race_date,
+            self._profile.offsets_minutes,
+            prediction_offset_minutes=self._profile.prediction_offset_minutes,
+        )
+
+    def _remaining(self, plans: tuple[CapturePlan, ...], key_prefix: tuple[str, str]) -> int:
+        """Count planned captures that the log does not show as finished."""
+        try:
+            missing = len(self._unfinished(plans, key_prefix))
+            # A capture is unfinished while any of its DataSpecs is still running.
+            return max(missing, 1) if self._archive.running_capture_specs() else missing
+        except sqlite3.Error as exc:
+            # The run's own result must survive; an unknown day is never a finished one.
+            print(f"race-day-odds remaining captures not counted: {exc}", file=sys.stderr)
+            return 1
 
     def _verify_tc_setting(self, setting_path: Path, race_date: date) -> None:
         """Generate and check the 0B14 date-key XML once before any capture."""
@@ -289,7 +398,7 @@ class RaceDayOddsRetriever:
         started_at: datetime | None = None
         execution: JVLinkExecutionResult | None = None
         try:
-            with AcquisitionLock(self._database, self._ledger_path) as lock:
+            with self._acquisition_lock() as lock:
                 lock.bind()
                 # A previous response must never be read as this one.
                 self._archive.reset_tc_staging()
@@ -299,6 +408,8 @@ class RaceDayOddsRetriever:
                     execution = self._tc_runner.execute(
                         setting_path, skip_last_modified_update=True
                     )
+                except JVLinkToSQLiteTerminationError:
+                    raise
                 except JVLinkToSQLiteError as exc:
                     execution = JVLinkExecutionResult(
                         exc.api_returncodes,
@@ -335,6 +446,9 @@ class RaceDayOddsRetriever:
                 )
         except KeyboardInterrupt:
             raise
+        except JVLinkToSQLiteTerminationError as exc:
+            # The process may still write the raw database, so nothing else may run.
+            return _TCStep(stop=True, stop_reason=f"{exc}; remaining captures were not run")
         except (AcquisitionBlocked, OSError, ValueError, ET.ParseError, sqlite3.Error) as exc:
             # A failed check keeps the last known plan; it never stops the captures.
             reason = " ".join(str(exc).split()) or type(exc).__name__
@@ -384,7 +498,7 @@ class RaceDayOddsRetriever:
         **outcome: object,
     ) -> None:
         try:
-            with AcquisitionLock(self._database, self._ledger_path) as lock:
+            with self._acquisition_lock() as lock:
                 lock.bind()
                 self._record_tc_check_outcome(
                     race_date,
@@ -485,7 +599,7 @@ class RaceDayOddsRetriever:
         _, specs = self._kind(plan.kind)
         results = {spec: CaptureResult("held", "start_moved_earlier") for spec in sorted(specs)}
         try:
-            with AcquisitionLock(self._database, self._ledger_path) as lock:
+            with self._acquisition_lock() as lock:
                 lock.bind()
                 self._archive.record_held_capture(
                     capture_id,
@@ -533,15 +647,21 @@ class RaceDayOddsRetriever:
                 f"race-day-odds execution setting is invalid: {exc}"
             ) from exc
 
-    def recover(self) -> int:
+    def _acquisition_lock(self) -> AcquisitionLock:
+        """Return the lock of one step of a run that holds ``RaceDayRunLock``."""
+        return AcquisitionLock(self._database, self._ledger_path, within_race_day_run=True)
+
+    def recover(self, *, within_race_day_run: bool = False) -> int:
         """Quarantine staging of unfinished captures and mark them interrupted.
 
-        Returns the number of capture rows marked interrupted.
+        Only the holder of ``RaceDayRunLock`` may pass ``within_race_day_run``. Returns the
+        number of capture rows marked interrupted.
         """
         with AcquisitionLock(
             self._database,
             self._ledger_path,
             allow_unresolved_capture=True,
+            within_race_day_run=within_race_day_run,
         ) as lock:
             lock.bind()
             self._runner.assert_not_running()
@@ -573,7 +693,7 @@ class RaceDayOddsRetriever:
         begin_committed = False
         profile, specs = self._kind(plan.kind)
         try:
-            with AcquisitionLock(self._database, self._ledger_path) as lock:
+            with self._acquisition_lock() as lock:
                 lock.bind()
                 if plan.kind == "prediction":
                     # The time series must come from this fetch alone (ADR-037).
@@ -636,6 +756,9 @@ class RaceDayOddsRetriever:
                 self._archive.mark_capture_started(capture_id, started_at)
                 try:
                     execution = self._runner.execute(setting_path, skip_last_modified_update=True)
+                except JVLinkToSQLiteTerminationError:
+                    # Its process may still write, so the capture stays running for recovery.
+                    raise
                 except JVLinkToSQLiteError as exc:
                     execution = JVLinkExecutionResult(
                         exc.api_returncodes,
@@ -665,7 +788,13 @@ class RaceDayOddsRetriever:
                         "remaining captures were not run"
                     )
                 return _CaptureStep(
-                    CaptureReport(capture_id, plan.race_key, plan.offset_minutes, results),
+                    CaptureReport(
+                        capture_id,
+                        plan.race_key,
+                        plan.offset_minutes,
+                        results,
+                        agent_down=stop_reason is not None,
+                    ),
                     stop=stop_reason is not None,
                     stop_reason=stop_reason,
                 )
@@ -691,6 +820,11 @@ class RaceDayOddsRetriever:
             return _CaptureStep(
                 CaptureReport(capture_id, plan.race_key, plan.offset_minutes, results),
                 stop=begin_committed,
+                stop_reason=(
+                    f"{exc}; remaining captures were not run"
+                    if isinstance(exc, JVLinkToSQLiteTerminationError)
+                    else None
+                ),
             )
 
     def _publish(self, plan: CapturePlan, capture_id: str, publisher: RacePublisher | None) -> None:

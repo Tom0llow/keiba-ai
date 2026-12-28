@@ -222,7 +222,7 @@ uv run python src/main.py --retrieve --mode=historical-odds
 
 「版の履歴」の1行目の版（36列）は、ADR-051の後のコードでは動かない。特徴量の常駐CLIが、36列の学習用datamartを拒否する。この版へ戻すときは、コードを`83fb809`（44列のコードへ更新する前の、運用のcheckoutのコミット）へ、3成果物を1行目の版へ、必ず一緒に戻す。
 
-1. 常駐CLIとrace-day-oddsが動いていないことを確かめ、運用のcheckoutの今のコミットを控えてから、コードと依存を戻す。
+1. [当日の運用手順](race-day-operation.md)の「止める・戻す」で自動の取得を止めて登録を消し（`83fb809`には`race-day`コマンドがない）、常駐CLIとrace-day-oddsが動いていないことを確かめ、運用のcheckoutの今のコミットを控えてから、コードと依存を戻す。以後のrace-day-oddsは手で起動する。
 
    ```powershell
    git rev-parse HEAD

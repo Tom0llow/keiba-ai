@@ -506,6 +506,31 @@ class OddsArchive:
             ).fetchall()
         return frozenset((str(race_id), str(offset), str(kind)) for race_id, offset, kind in rows)
 
+    def capture_status_counts(
+        self, key_prefix: tuple[str, str]
+    ) -> dict[tuple[str, int], dict[str, int]]:
+        """Return the date's DataSpec results by (kind, offset_minutes) and status.
+
+        The counts cover every run of the date, unlike one run's summary.
+        """
+        if not self._database.is_file():
+            return {}
+        specs = ", ".join(f"'{spec}'" for spec in sorted(PREDICTION_SPECS))
+        with closing(sqlite3.connect(self._database)) as database:
+            if not _table_exists(database, ARCHIVE_CAPTURE_LOG):
+                return {}
+            rows = database.execute(
+                f"SELECT CASE WHEN data_spec IN ({specs}) THEN 'prediction' ELSE 'capture' END "
+                "AS kind, CAST(offset_minutes AS INTEGER) AS minutes, status, COUNT(*) "
+                f'FROM "{ARCHIVE_CAPTURE_LOG}" WHERE idYear = ? AND idMonthDay = ? '
+                "GROUP BY kind, minutes, status ORDER BY kind, minutes DESC, status",
+                key_prefix,
+            ).fetchall()
+        counts: dict[tuple[str, int], dict[str, int]] = {}
+        for kind, minutes, status, count in rows:
+            counts.setdefault((str(kind), int(minutes)), {})[str(status)] = int(count)
+        return counts
+
     def interrupt_running_captures(self, completed_at: datetime, reason: str) -> int:
         """Finalize every unresolved capture after its staging evidence is safe."""
         with closing(sqlite3.connect(self._database)) as database, database:

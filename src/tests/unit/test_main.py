@@ -2,6 +2,7 @@
 
 import json
 from datetime import date
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -118,6 +119,7 @@ def test_historical_basic_cli_retrieves_then_rebuilds_processed_data() -> None:
 
 def test_latest_cli_retrieves_then_refreshes_processed_data() -> None:
     retriever = Mock()
+    retriever.retrieve_latest.side_effect = lambda publisher: publisher()
     preprocesser = Mock()
     preprocesser.update.return_value = {"NL_RA_RACE": 100}
     with (
@@ -127,8 +129,9 @@ def test_latest_cli_retrieves_then_refreshes_processed_data() -> None:
         result = runner.invoke(app, ["--retrieve", "--mode=latest"])
 
     assert result.exit_code == 0
-    retriever.retrieve_latest.assert_called_once_with()
+    retriever.retrieve_latest.assert_called_once()
     preprocesser.update.assert_called_once_with()
+    assert "processed snapshot published: 1 tables" in result.stdout
 
 
 def test_historical_odds_cli_plan_only_is_forwarded() -> None:
@@ -425,13 +428,18 @@ def test_invalid_complete_race_retains_mode_specific_error_translation(confirm: 
     retriever.assert_not_called()
 
 
-def test_preprocess_rebuild_can_run_without_retrieval() -> None:
+def test_preprocess_rebuild_can_run_without_retrieval(tmp_path: Path) -> None:
+    config = tmp_path / "data.toml"
+    config.write_text(
+        '[paths]\nraw_db = "race.db"\nprocessed_dir = "processed"\njvlink_runtime_dir = "run"\n',
+        encoding="utf-8",
+    )
     preprocesser = Mock()
     preprocesser.rebuild.return_value = {"NL_RA_RACE": 100}
     with patch(
         "data.storage.snapshot_builder.SnapshotBuilder.from_toml", return_value=preprocesser
     ):
-        result = runner.invoke(app, ["preprocess", "rebuild"])
+        result = runner.invoke(app, ["preprocess", "rebuild", "--data-config", str(config)])
 
     assert result.exit_code == 0
     preprocesser.rebuild.assert_called_once_with()

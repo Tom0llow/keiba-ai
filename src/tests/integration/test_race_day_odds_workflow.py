@@ -4,6 +4,7 @@ import sqlite3
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from concurrent.futures import Future
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -13,23 +14,37 @@ import pytest
 
 from domain.race_key import RaceKey
 from jra_van_retriever.acquisition import odds_archive
-from jra_van_retriever.acquisition.acquisition_lock import AcquisitionBlocked, AcquisitionLock
+from jra_van_retriever.acquisition.acquisition_lock import (
+    AcquisitionBlocked,
+    AcquisitionLock,
+    RaceDayRunActive,
+    RaceDayRunLock,
+)
 from jra_van_retriever.acquisition.jvlink_runner import (
     JVLinkExecutionResult,
     JVLinkToSQLiteError,
+    JVLinkToSQLiteTerminationError,
 )
 from jra_van_retriever.acquisition.odds_archive import OddsArchive
 from jra_van_retriever.acquisition.setting_xml import JVLinkSettingBuilder
 from jra_van_retriever.config.profiles import (
     HistoricalOddsBatch,
     JVLinkProfile,
+    RaceDayAutomationProfile,
     RaceDayOddsProfile,
 )
+from jra_van_retriever.progress.race_day_state import (
+    RefreshRecord,
+    read_state,
+    write_refresh,
+)
 from jra_van_retriever.progress.raw_observation import read_raw_snapshot
+from jra_van_retriever.workflows.race_day_automation import RaceDayAutomation
 from jra_van_retriever.workflows.race_day_odds import (
     RaceDayOddsRetriever,
     RaceDayOddsSetupError,
 )
+from jra_van_retriever.workflows.race_day_odds_plan import CapturePlan
 
 RACE_DATE = date(2026, 11, 15)
 SPECS = frozenset({"0B31", "0B32", "0B33", "0B34", "0B35", "0B36"})
@@ -75,6 +90,7 @@ class FakeRunner:
         self.observed_running: list[set[str]] = []
         self.observed_staging: list[int] = []
         self.fail_calls: set[int] = set()
+        self.failure_type = JVLinkToSQLiteError
         self.failure_message = "JV-Link failed"
         self.failure_returncode: int | None = 1
         self.failure_api_results: dict[str, tuple[str, int]] = {}
@@ -106,7 +122,7 @@ class FakeRunner:
         _stage(self.database, race, f"1115{self.clock.now.astimezone(UTC):%H%M}")
         self.clock.now += timedelta(seconds=2)
         if call in self.fail_calls:
-            raise JVLinkToSQLiteError(
+            raise self.failure_type(
                 self.failure_message,
                 returncode=self.failure_returncode,
                 api_results=self.failure_api_results,
@@ -418,6 +434,13 @@ def test_captures_wait_for_each_planned_time_and_run_in_order(tmp_path: Path) ->
         "interrupted": 0,
     }
     assert not result.failed
+    assert not any(capture.agent_down for capture in result.captures)
+    assert result.remaining == 0
+    assert retriever.pending(RACE_DATE) == ()
+    assert retriever._archive.capture_status_counts(("2026", "1115")) == {
+        ("capture", 10): {"archived": 12},
+        ("capture", 2): {"archived": 12},
+    }
     runner.assert_not_running.assert_called_once_with()
     with sqlite3.connect(database) as connection:
         first = connection.execute(
@@ -450,9 +473,8 @@ def test_restart_does_not_rerun_or_relog_finished_captures(tmp_path: Path) -> No
     assert after == before == 24
 
 
-def test_hot_rollback_journal_does_not_block_locks_or_recovery(tmp_path: Path) -> None:
-    database = tmp_path / "race.db"
-    _create_raw(database)
+def _leave_hot_journal(database: Path) -> None:
+    """Kill a writer in the middle of a transaction."""
     child = (
         "import os, sqlite3, sys\n"
         "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
@@ -464,6 +486,12 @@ def test_hot_rollback_journal_does_not_block_locks_or_recovery(tmp_path: Path) -
     )
     subprocess.run([sys.executable, "-I", "-c", child, str(database)], check=True)
     assert database.with_name("race.db-journal").exists()
+
+
+def test_hot_rollback_journal_does_not_block_locks_or_recovery(tmp_path: Path) -> None:
+    database = tmp_path / "race.db"
+    _create_raw(database)
+    _leave_hot_journal(database)
     ledger = tmp_path / "runtime" / "historical-odds-progress.db"
 
     with AcquisitionLock(database, ledger):
@@ -590,8 +618,10 @@ def test_jvlink_agent_down_stops_after_recording_the_current_capture(
 
     assert runner.calls == ["11"]
     assert len(result.captures) == 1
+    assert result.captures[0].agent_down
     assert result.summary["failed"] == expected_failed
     assert result.stop_reason == stop_reason
+    assert result.remaining == 3
     assert _statuses(database) == [("11", "10", "failed")]
     with sqlite3.connect(database) as connection:
         failed_reasons = list(
@@ -619,6 +649,7 @@ def test_persistence_failure_after_begin_stops_and_recovery_releases_the_lock(
     assert runner.calls == ["11"]
     assert result.failed
     assert result.stop_reason is None
+    assert result.remaining == 4
     assert {status for _, _, status in _statuses(database)} == {"running"}
     with sqlite3.connect(database) as connection:
         staged = connection.execute('SELECT COUNT(*) FROM "RT_O6_ODDS_SANRENTAN"').fetchone()[0]
@@ -643,6 +674,7 @@ def test_persistence_failure_after_begin_stops_and_recovery_releases_the_lock(
     second = recovered.retrieve(RACE_DATE)
 
     assert second.summary["interrupted"] == 6
+    assert second.remaining == 0
     with sqlite3.connect(database) as connection:
         reason = connection.execute(
             "SELECT reason FROM ARCHIVE_CAPTURE_LOG WHERE status = 'interrupted' LIMIT 1"
@@ -1117,3 +1149,514 @@ def test_a_later_check_that_could_overrun_never_delays_the_next_capture(tmp_path
     assert all(
         call >= datetime(2026, 11, 15, 5, 50, tzinfo=UTC) for call in builder.tc_runner.calls
     )
+
+
+def test_the_last_capture_left_running_is_still_remaining(tmp_path: Path) -> None:
+    retriever, runner, _, _, _ = _retriever(tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC))
+    archive = retriever._archive
+    original = archive.finish_capture
+
+    def finish(*args: object, **kwargs: object) -> object:
+        if len(runner.calls) == 4:
+            raise sqlite3.OperationalError("disk I/O error")
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    archive.finish_capture = finish  # type: ignore[method-assign, assignment]
+
+    result = retriever.retrieve(RACE_DATE)
+
+    assert len(result.captures) == 4
+    assert result.remaining == 1
+
+
+def test_a_last_capture_recorded_only_in_part_is_still_remaining(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retriever, runner, _, _, database = _retriever(
+        tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC)
+    )
+    original = odds_archive._finish_capture_log
+    recorded: list[str] = []
+
+    def finish(connection: sqlite3.Connection, capture_id: str, spec: str, *rest: object) -> None:
+        if len(runner.calls) == 4:
+            if recorded:
+                raise sqlite3.OperationalError("disk I/O error")
+            recorded.append(spec)
+        original(connection, capture_id, spec, *rest)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(odds_archive, "_finish_capture_log", finish)
+
+    result = retriever.retrieve(RACE_DATE)
+
+    with sqlite3.connect(database) as connection:
+        rows = connection.execute(
+            "SELECT status FROM ARCHIVE_CAPTURE_LOG WHERE capture_id = ?",
+            (result.captures[-1].capture_id,),
+        ).fetchall()
+    assert {row[0] for row in rows} == {"archived", "running"}
+    assert result.remaining == 1
+
+
+def test_captures_blocked_by_another_writer_are_remaining(tmp_path: Path) -> None:
+    retriever, runner, _, builder, database = _retriever(
+        tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC)
+    )
+    ledger = tmp_path / "runtime" / "historical-odds-progress.db"
+    holder = AcquisitionLock(database, ledger, within_race_day_run=True)
+    builder.tc_runner.responses = []
+
+    def hold(_count: int) -> None:
+        holder.__enter__()
+
+    try:
+        result = retriever.retrieve(RACE_DATE, recovery_reporter=hold)
+    finally:
+        holder.__exit__(None, None, None)
+
+    assert runner.calls == []
+    assert len(result.captures) == 4
+    assert result.stop_reason is None
+    assert result.remaining == 4
+
+
+def test_consecutive_failures_without_a_known_code_stop_only_an_automatic_run(
+    tmp_path: Path,
+) -> None:
+    start = datetime(2026, 11, 15, 5, 0, tzinfo=UTC)
+    retriever, runner, _, _, database = _retriever(tmp_path, start)
+    runner.fail_calls = {0, 1, 2, 3}
+    runner.failure_message = "JVLinkToSQLite timed out after 30.0 seconds"
+
+    result = retriever.retrieve(RACE_DATE, max_consecutive_failures=3)
+
+    assert runner.calls == ["11", "11", "12"]
+    assert result.stop_reason == (
+        "3 captures in a row returned no data; remaining captures were not run"
+    )
+    assert result.remaining == 1
+
+    # A manual run keeps trying every capture (ADR-032 Amendment 1).
+    manual_path = tmp_path / "manual"
+    manual_path.mkdir()
+    manual, manual_runner, _, _, _ = _retriever(manual_path, start)
+    manual_runner.fail_calls = {0, 1, 2, 3}
+    manual_result = manual.retrieve(RACE_DATE)
+    assert len(manual_runner.calls) == 4
+    assert manual_result.stop_reason is None
+    assert manual_result.remaining == 0
+    assert database.exists()
+
+
+def test_a_success_resets_the_consecutive_failures(tmp_path: Path) -> None:
+    retriever, runner, _, _, _ = _retriever(tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC))
+    runner.fail_calls = {0, 2, 3}
+
+    result = retriever.retrieve(RACE_DATE, max_consecutive_failures=3)
+
+    assert len(runner.calls) == 4
+    assert result.stop_reason is None
+
+
+@pytest.mark.parametrize(("failed", "calls"), [({0}, 1), ({1}, 4), ({1, 2, 3}, 4)])
+def test_a_resumed_run_stops_at_one_failure_only_until_data_arrives(
+    tmp_path: Path, failed: set[int], calls: int
+) -> None:
+    retriever, runner, _, _, _ = _retriever(tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC))
+    runner.fail_calls = failed
+
+    result = retriever.retrieve(RACE_DATE, max_consecutive_failures=3, resuming=True)
+
+    assert len(runner.calls) == calls
+    assert (result.stop_reason is None) == (len(failed) == 1 and calls == 4)
+
+
+def test_one_failure_after_a_recovery_is_not_a_new_stop(tmp_path: Path) -> None:
+    start = datetime(2026, 11, 15, 5, 45, tzinfo=UTC)
+    retriever, runner, clock, _, database = _retriever(tmp_path, start)
+    runner.fail_calls = {0, 2}
+    execute = runner.execute
+
+    def failing(*args: object, **kwargs: object) -> object:
+        # The agent stops at the first capture; the third one only times out.
+        agent_stops = not runner.calls
+        runner.failure_api_results = {"0B31": ("JVRTOpen", -303)} if agent_stops else {}
+        return execute(*args, **kwargs)  # type: ignore[arg-type]
+
+    runner.execute = failing  # type: ignore[method-assign]
+
+    code, notices, state = _automatic_start(tmp_path, retriever, clock, database)
+
+    assert code == 0
+    assert "".join(text[0] for text in notices) == "▶🛑✅🏁"
+    assert isinstance(state["stops"], list)
+    assert len(state["stops"]) == 1
+
+
+def test_max_consecutive_failures_must_be_positive(tmp_path: Path) -> None:
+    retriever, _, _, _, _ = _retriever(tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC))
+
+    with pytest.raises(ValueError, match="must be positive"):
+        retriever.retrieve(RACE_DATE, max_consecutive_failures=0)
+
+
+def test_a_process_that_may_still_run_leaves_its_capture_running_and_stops(
+    tmp_path: Path,
+) -> None:
+    retriever, runner, _, _, database = _retriever(
+        tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC)
+    )
+    runner.fail_calls = {0}
+    runner.failure_type = JVLinkToSQLiteTerminationError
+    runner.failure_message = "cannot confirm that JVLinkToSQLite ended after it was killed"
+
+    result = retriever.retrieve(RACE_DATE)
+
+    assert runner.calls == ["11"]
+    assert result.stop_reason == (
+        "cannot confirm that JVLinkToSQLite ended after it was killed; "
+        "remaining captures were not run"
+    )
+    assert result.remaining == 4
+    assert _statuses(database) == [("11", "10", "running")]
+
+
+def test_a_check_whose_process_may_still_run_stops_before_the_next_capture(
+    tmp_path: Path,
+) -> None:
+    retriever, runner, _, builder, _ = _retriever(
+        tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC)
+    )
+    builder.tc_runner.responses = [JVLinkToSQLiteTerminationError("cannot confirm the end")]
+
+    result = retriever.retrieve(RACE_DATE)
+
+    assert runner.calls == []
+    assert result.stop_reason == "cannot confirm the end; remaining captures were not run"
+
+
+def test_the_run_lock_is_held_while_waiting_between_captures(tmp_path: Path) -> None:
+    retriever, _, clock, _, database = _retriever(
+        tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC)
+    )
+    ledger = tmp_path / "runtime" / "historical-odds-progress.db"
+    refused = 0
+
+    def sleep(seconds: float) -> None:
+        nonlocal refused
+        with pytest.raises(RaceDayRunActive), AcquisitionLock(database, ledger):
+            pytest.fail("another mode started while the run was waiting")
+        refused += 1
+        clock.sleep(seconds)
+
+    retriever._sleeper = sleep
+
+    assert retriever.retrieve(RACE_DATE).remaining == 0
+
+    assert refused > 0
+    with AcquisitionLock(database, ledger):
+        pass
+
+
+def test_a_caller_that_holds_the_run_lock_passes_it_down(tmp_path: Path) -> None:
+    retriever, runner, _, _, database = _retriever(
+        tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC)
+    )
+
+    with RaceDayRunLock(database):
+        with pytest.raises(RaceDayRunActive):
+            retriever.retrieve(RACE_DATE)
+        assert runner.calls == []
+        assert retriever.recover(within_race_day_run=True) == 0
+        assert retriever.retrieve(RACE_DATE, run_lock_held=True).remaining == 0
+
+
+class _WorkflowOperations:
+    """Drive the real capture workflow and archive from an automatic run."""
+
+    def __init__(self, retriever: RaceDayOddsRetriever, database: Path) -> None:
+        self.retriever = retriever
+        self.database = database
+
+    def run_lock(self) -> RaceDayRunLock:
+        return RaceDayRunLock(self.database)
+
+    def recover(self) -> int:
+        return self.retriever.recover(within_race_day_run=True)
+
+    def refresh(self, timeout_seconds: float) -> None:
+        pytest.fail("the cards are recent")
+
+    def plans(self, race_date: date) -> object:
+        return self.retriever.plans(race_date)
+
+    def pending(self, race_date: date) -> object:
+        return self.retriever.pending(race_date)
+
+    def is_late(self, plan: CapturePlan, at: datetime) -> bool:
+        return self.retriever.is_late(plan, at)
+
+    def capture(
+        self, race_date: date, reporter: object, max_consecutive_failures: int, resuming: bool
+    ) -> object:
+        return self.retriever.retrieve(
+            race_date,
+            reporter=reporter,  # type: ignore[arg-type]
+            max_consecutive_failures=max_consecutive_failures,
+            resuming=resuming,
+            run_lock_held=True,
+        )
+
+    def agent_running(self) -> bool:
+        return True
+
+    def status_counts(self, race_date: date) -> dict[tuple[str, int], dict[str, int]]:
+        return self.retriever._archive.capture_status_counts(("2026", "1115"))
+
+
+def _automatic_start(
+    tmp_path: Path,
+    retriever: RaceDayOddsRetriever,
+    clock: FakeClock,
+    database: Path,
+    operations: _WorkflowOperations | None = None,
+    *,
+    delivered: bool = True,
+) -> tuple[int, list[str], dict[str, object]]:
+    runtime = tmp_path / "runtime"
+    if operations is None:
+        refreshed = datetime(2026, 11, 14, 9, 0, tzinfo=UTC)
+        write_refresh(runtime, RefreshRecord(refreshed, refreshed))
+    notices: list[str] = []
+    ledger = runtime / "historical-odds-progress.db"
+
+    def sleep(seconds: float) -> None:
+        # Also during the waits after a stop, no other command may take the raw database.
+        with pytest.raises(RaceDayRunActive), AcquisitionLock(database, ledger):
+            pytest.fail("another command started while the run was waiting")
+        clock.sleep(seconds)
+
+    retriever._sleeper = sleep
+
+    def send(text: str) -> Future[bool]:
+        notices.append(text)
+        future: Future[bool] = Future()
+        future.set_result(delivered)
+        return future
+
+    code = RaceDayAutomation(
+        operations or _WorkflowOperations(retriever, database),  # type: ignore[arg-type]
+        RaceDayAutomationProfile(5400, 180, (5, 30, 60), Path("unused")),
+        runtime,
+        send,
+        clock=clock,
+        sleeper=sleep,
+    ).run()
+    state = read_state(runtime / "race-day" / "20261115.json")
+    assert state is not None
+    return code, notices, state
+
+
+@pytest.mark.parametrize("failure", ["agent-down", "not-recorded", "timeouts"])
+def test_an_automatic_run_finishes_the_day_after_a_stop(tmp_path: Path, failure: str) -> None:
+    start = datetime(2026, 11, 15, 0, 0, tzinfo=UTC)
+    retriever, runner, clock, _, database = _retriever(tmp_path, start)
+    expected = {"archived"}
+    if failure == "agent-down":
+        runner.fail_calls = {0}
+        runner.failure_api_results = {"0B31": ("JVRTOpen", -303)}
+        expected = {"failed", "archived"}
+    elif failure == "timeouts":
+        runner.fail_calls = {0, 1, 2}
+        expected = {"failed", "archived"}
+    else:
+        archive = retriever._archive
+        original = archive.finish_capture
+        failures = iter([True])
+
+        def finish(*args: object, **kwargs: object) -> object:
+            if next(failures, False):
+                raise sqlite3.OperationalError("disk I/O error")
+            return original(*args, **kwargs)  # type: ignore[arg-type]
+
+        archive.finish_capture = finish  # type: ignore[method-assign, assignment]
+        expected = {"interrupted", "archived"}
+
+    code, notices, state = _automatic_start(tmp_path, retriever, clock, database)
+
+    assert code == 0
+    assert runner.calls == ["11", "11", "12", "12"]
+    assert {status for _, _, status in _statuses(database)} == expected
+    assert state["outcome"] == "completed"
+    stops = state["stops"]
+    assert isinstance(stops, list)
+    assert len(stops) == 1
+    assert stops[0]["resumed_at"] is not None
+    assert "停止1回、うち復旧1回" in notices[-1]
+
+
+def test_a_refresh_killed_while_writing_does_not_lose_the_day(tmp_path: Path) -> None:
+    start = datetime(2026, 11, 15, 0, 0, tzinfo=UTC)
+    retriever, runner, clock, _, database = _retriever(tmp_path, start)
+
+    class KilledRefresh(_WorkflowOperations):
+        def refresh(self, timeout_seconds: float) -> None:
+            _leave_hot_journal(self.database)
+            raise JVLinkToSQLiteError("JVLinkToSQLite timed out")
+
+    code, notices, state = _automatic_start(
+        tmp_path, retriever, clock, database, KilledRefresh(retriever, database)
+    )
+
+    assert code == 0
+    assert runner.calls == ["11", "11", "12", "12"]
+    assert {status for _, _, status in _statuses(database)} == {"archived"}
+    assert "前の出馬表を使用" in notices[0]
+    assert state["outcome"] == "completed"
+
+
+def test_an_automatic_run_continues_after_the_process_was_killed(tmp_path: Path) -> None:
+    start = datetime(2026, 11, 15, 0, 0, tzinfo=UTC)
+    retriever, runner, clock, _, database = _retriever(tmp_path, start)
+    original = runner.execute
+
+    def killed(setting: Path, *, skip_last_modified_update: bool = False) -> object:
+        if len(runner.calls) == 1:
+            raise KeyboardInterrupt
+        return original(setting, skip_last_modified_update=skip_last_modified_update)
+
+    runner.execute = killed  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        _automatic_start(tmp_path, retriever, clock, database)
+    assert ("11", "2", "running") in _statuses(database)
+
+    _race_numbers_by_order[:] = ["12", "12"]
+    again, rerun, clock, _, _ = _retriever(tmp_path, datetime(2026, 11, 15, 6, 10, tzinfo=UTC))
+    code, notices, state = _automatic_start(tmp_path, again, clock, database)
+
+    assert code == 0
+    assert rerun.calls == ["12", "12"]
+    assert _statuses(database) == [
+        ("11", "10", "archived"),
+        ("11", "2", "interrupted"),
+        ("12", "10", "archived"),
+        ("12", "2", "archived"),
+    ]
+    assert state["stops"] == [
+        {
+            "stopped_at": "2026-11-15T15:10:00+09:00",
+            "reason": "an earlier start ended during a capture",
+            "resumed_at": "2026-11-15T15:20:02+09:00",
+        }
+    ]
+    # The start was announced by the killed run; the summary covers both.
+    assert [text[0] for text in notices] == ["🏁"]
+    assert "全券種 10分前: 保存12/12" in notices[0]
+    assert state["outcome"] == "completed"
+
+
+def _announce_delay(database: Path) -> None:
+    """Archive a change of race 11 from 15:00 to 15:12."""
+    row = _tc_row("11", "1500", "1512", "11151440")
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "CREATE TABLE ARCHIVE_TC_INFO ("
+            + ", ".join(f'"{name}" TEXT' for name in TC_COLUMNS)
+            + ")"
+        )
+        connection.execute(
+            "INSERT INTO ARCHIVE_TC_INFO VALUES (" + ", ".join("?" for _ in TC_COLUMNS) + ")",
+            tuple(row[name] for name in TC_COLUMNS),
+        )
+
+
+def test_pending_captures_follow_an_announced_start_time(tmp_path: Path) -> None:
+    retriever, _, _, _, database = _retriever(tmp_path, datetime(2026, 11, 15, 5, 45, tzinfo=UTC))
+    _announce_delay(database)
+
+    planned = [f"{plan.planned_at:%H%M}" for plan in retriever.pending(RACE_DATE)]
+
+    # Race 11 starts at 15:12 instead of 15:00 (JST); race 12 keeps 15:30.
+    assert planned == ["0602", "0610", "0620", "0628"]
+
+
+def test_a_capture_is_late_only_after_the_tolerance(tmp_path: Path) -> None:
+    retriever, _, _, _, _ = _retriever(tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC))
+    plan = retriever.pending(RACE_DATE)[0]
+    limit = plan.planned_at + timedelta(seconds=retriever._profile.late_tolerance_seconds)
+
+    assert not retriever.is_late(plan, limit)
+    assert retriever.is_late(plan, limit + timedelta(seconds=1))
+
+
+def test_a_start_just_after_a_planned_time_still_captures_it(tmp_path: Path) -> None:
+    # The first capture is planned at 05:50, and no notice can be sent.
+    start = datetime(2026, 11, 15, 5, 50, 10, tzinfo=UTC)
+    retriever, runner, clock, _, database = _retriever(tmp_path, start)
+    assert f"{retriever.pending(RACE_DATE)[0].planned_at:%H%M}" == "0550"
+
+    code, _, _ = _automatic_start(tmp_path, retriever, clock, database, delivered=False)
+
+    assert code == 0
+    assert runner.calls == ["11", "11", "12", "12"]
+    assert {status for _, _, status in _statuses(database)} == {"archived"}
+
+
+def test_waiting_for_a_lost_notice_never_skips_a_moved_capture(tmp_path: Path) -> None:
+    retriever, runner, clock, _, database = _retriever(
+        tmp_path, datetime(2026, 11, 15, 5, 45, tzinfo=UTC)
+    )
+    _announce_delay(database)
+    runner.fail_calls = {0}
+    runner.failure_api_results = {"0B31": ("JVRTOpen", -303)}
+
+    code, _, state = _automatic_start(tmp_path, retriever, clock, database, delivered=False)
+
+    assert code == 0
+    assert runner.calls == ["11", "11", "12", "12"]
+    assert [status for _, _, status in _statuses(database)] == [
+        "failed",
+        "archived",
+        "archived",
+        "archived",
+    ]
+    assert state["outcome"] == "completed"
+
+
+def test_a_restart_before_a_moved_capture_is_not_a_stop(tmp_path: Path) -> None:
+    start = datetime(2026, 11, 15, 5, 45, tzinfo=UTC)
+    retriever, _, clock, _, database = _retriever(tmp_path, start)
+    _announce_delay(database)
+    retriever._capture = Mock(side_effect=KeyboardInterrupt)  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        _automatic_start(tmp_path, retriever, clock, database)
+
+    again, _, clock, _, _ = _retriever(tmp_path, datetime(2026, 11, 15, 6, 1, tzinfo=UTC))
+    code, _, state = _automatic_start(tmp_path, again, clock, database)
+
+    assert code == 0
+    assert state["stops"] == []
+
+
+def test_the_result_survives_when_the_remaining_captures_cannot_be_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    retriever, runner, _, _, _ = _retriever(tmp_path, datetime(2026, 11, 15, 5, 0, tzinfo=UTC))
+    runner.fail_calls = {0}
+    runner.failure_type = JVLinkToSQLiteTerminationError
+    runner.failure_message = "cannot confirm the end"
+    archive = retriever._archive
+    original = archive.finished_capture_keys
+
+    def finished(key_prefix: tuple[str, str]) -> frozenset[tuple[str, str, str]]:
+        if runner.calls:
+            raise sqlite3.OperationalError("database is locked")
+        return original(key_prefix)
+
+    archive.finished_capture_keys = finished  # type: ignore[method-assign]
+
+    result = retriever.retrieve(RACE_DATE)
+
+    assert result.stop_reason == "cannot confirm the end; remaining captures were not run"
+    assert result.remaining == 1
+    assert "remaining captures not counted" in capsys.readouterr().err

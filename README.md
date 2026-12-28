@@ -147,7 +147,7 @@ setup_data_specs = []
 realtime_data_specs = ["0B31", "0B32", "0B33", "0B34", "0B35", "0B36"]
 offsets_minutes = [30, 10, 5, 2]
 late_tolerance_seconds = 60
-execution_timeout_seconds = 120
+execution_timeout_seconds = 30
 tc_check_timeout_seconds = 20
 tc_check_lead_seconds = 40
 prediction_offset_minutes = 5
@@ -158,7 +158,7 @@ prediction_offset_minutes = 5
 
 `execution_timeout_seconds`は、1回の取得でJVLinkToSQLiteを待つ上限の秒数で、必須である。超えた取得は
 `failed/jvlink_error`と記録して次の取得へ進む。ただし、`JVOpen`/`JVRTOpen`が`-211`・`-303`を返した取得は、記録した後に
-race-day-oddsを終了する（ADR-032 Amendment 3）。2026-11-14・15の計測では、通常の取得の最大は約7秒であり、120秒で十分だった。2026-11-14・15に120秒に達したのは、JV-Linkの停止中だけだった。詳細は[当日の運用の実測](docs/experiments/race-day-operation.md)を参照する。
+race-day-oddsを終了する（ADR-032 Amendment 3）。2026-11-14・15の計測では、通常の取得の最大は約7秒だった。上限の120秒に達したのはJV-Linkの停止中だけだったので、停止に早く気づくために30秒へ下げた（[ADR-059](docs/decisions/ADR-059-run-race-day-captures-automatically-and-recover-from-stops.md)）。詳細は[当日の運用の実測](docs/experiments/race-day-operation.md)を参照する。
 
 `prediction_offset_minutes`（任意、3〜5）があると、各レースの発走のその分前に、当日の特徴量のための0B41/0B42の
 時系列も取得する（ADR-032 Amendment 2、[ADR-037](docs/decisions/ADR-037-build-race-day-reference-features-after-freeze.md)）。
@@ -168,10 +168,25 @@ race-day-oddsを終了する（ADR-032 Amendment 3）。2026-11-14・15の計測
 時系列は`ARCHIVE_O1_ODDS_TANFUKUWAKU`/`ARCHIVE_O2_ODDS_UMAREN`へ保存し、そのレースのO1/O2と取得記録を
 レース別のParquetへ公開する。そのレースに確定の発表がないためhistorical-oddsは取得済みとせず、次のhistorical-oddsで確定までの時系列をbackfillする（ADR-013 Amendment 1、#66）。
 
-race-day-oddsの実行中に、`latest`や`preprocess rebuild`による完全なParquet出力を重ねない。raw DBは
-ロールバックジャーナル方式のため、長い読取の間は取得の書込みが`database is locked`で失敗し、
-取得が欠けるか、その日の取得が停止する。調教と競走馬マスタを含む前日の夜の`latest`（ADR-040）は、race-day-oddsを
-起動する前に済ませておく。
+race-day-oddsの実行中は、ほかの取得と、`latest`や`preprocess rebuild`による完全なParquet出力を始められない。
+stderrに`... refused: race-day-odds is running for this raw database; retry after it ends`を出し、何も変えずに
+終了コード1で終わる（ADR-059）。raw DBはロールバックジャーナル方式で、長い読取の間は取得の書込みが失敗するためである。
+調教と競走馬マスタを含む前日の夜の`latest`（ADR-040）は、当日の取得が始まる前に済ませておく。
+
+開催日の取得を自動で行うには、`[race_day_automation]`を設定する（ADR-059）。
+
+```toml
+[race_day_automation]
+refresh_timeout_seconds = 5400
+agent_wait_seconds = 180
+retry_wait_seconds = [5, 30, 60]
+webhook_url_file = "~/.keiba-ai/discord-webhook-url"
+```
+
+`refresh_timeout_seconds`は出馬表の更新の上限、`agent_wait_seconds`は`JVLinkAgent.exe`が動くのを待つ上限、
+`retry_wait_seconds`は停止してから再開するまでの秒数で、データのない停止がこの数を超えて続くと通知して終わる。
+`webhook_url_file`は、DiscordのWebhookのURLだけを書いたファイルで、リポジトリの外に置く。4つとも必須である。
+sectionがなければ`race-day`コマンドだけが使えない。
 
 DataSpecは`0B31`〜`0B36`の6種ちょうどとする。取得した行は既存のO1/O2 archiveとは別の表へ保存し、
 取得ごとの記録を`ARCHIVE_CAPTURE_LOG`へ残す。
@@ -201,6 +216,8 @@ uv run python src/main.py --retrieve --mode=latest
 uv run python src/main.py --retrieve --mode=realtime
 uv run python src/main.py --retrieve --mode=race-day-odds --date 2026-11-15
 uv run python src/main.py --retrieve --mode=race-day-odds --recover
+uv run python src/main.py race-day run
+uv run python src/main.py race-day test-notification
 ```
 
 取得と完全なParquet公開は、workflowごとに分かれている。
@@ -213,6 +230,7 @@ uv run python src/main.py --retrieve --mode=race-day-odds --recover
   取得または公開に失敗しても、rawデータベースと進捗台帳は次回の手動実行で利用できる。
   このコマンドは、運用者が中断するか、対象の年がなくなると停止する。
   `--plan-only`を使うと、書き込みやJVLinkToSQLiteの起動をせずに次の年を確認できる。
+  raw DBを長く読むため、race-day-oddsの実行中は始まらない（ADR-059）。
   既存の進捗台帳で`[historical_odds.batch].last_year`だけを大きくすると、台帳へ書き込む次の
   historical-oddsのコマンド（通常の実行、`--recover`、`--confirm-provider-missing`）が、延長前の方針で台帳全体を
   検証してから、延長した年を`pending`として台帳へ加え、`policy_hash`を新しい設定へ移す。`--plan-only`は台帳へ
@@ -281,7 +299,15 @@ uv run python src/main.py --retrieve --mode=race-day-odds --recover
   stderrへ`race-day-odds recovery failed: ...`を出して終了コード1で終わる。`--date`付きの起動でも、
   従来どおり最初に同じ復旧を行う。
 
-すべての取得モードは、フラグ形式のインターフェースを使う。既存のrawデータからprocessedデータを
+- `race-day run`: 出馬表を更新し、今日（JST）のレースがあれば、`--mode=race-day-odds`と同じ取得を最後の予定まで行う。
+  JV-Linkの停止や途中終了の後は、残りの取得から再開する。開始・終了・停止・再開をDiscordへ知らせる。
+  開催のない日は、出馬表の更新だけを行う（JV-Linkを使い、raw DBを更新する）。土日に開催がないと判定したときは、それも知らせる。06:00〜19:00の外、開催のない日と判定した後、
+  その日の取得が終わった後は、何もせずに終了コード0で終わる。やり直しが必要なら
+  終了コード1で終わる。出力は`<jvlink_runtime_dir>/race-day/logs/run-<YYYYMMDD>.log`へ書く。タスクスケジューラが
+  5分ごとに起動する前提で、登録は[当日の運用手順](docs/race-day-operation.md)に記す（ADR-059）。
+- `race-day test-notification`: 設定したWebhookへ、確認用の通知を1件送る。
+
+手動の取得モードは、フラグ形式のインターフェースを使う。既存のrawデータからprocessedデータを
 公開するための別の`preprocess`コマンドも、引き続き利用できる。
 
 rawデータが既にある場合は、JRA-VANから新たに取得せずに、完全なprocessed snapshotを

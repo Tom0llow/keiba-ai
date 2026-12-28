@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+import sys
 import tempfile
 from collections.abc import Callable, Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TypeVar
 
 from configuration.data_paths import DataPaths
 from domain.race_key import RaceKey
-from jra_van_retriever.acquisition.acquisition_lock import AcquisitionLock
+from jra_van_retriever.acquisition.acquisition_lock import (
+    AcquisitionLock,
+    RaceDayRunLock,
+    progress_ledger_path,
+)
 from jra_van_retriever.acquisition.jvlink_runner import JVLinkToSQLiteRunner
 from jra_van_retriever.acquisition.odds_archive import OddsArchive
 from jra_van_retriever.acquisition.setting_xml import JVLinkSettingBuilder
 from jra_van_retriever.config.profiles import JVLinkConfig, JVLinkProfile
 from jra_van_retriever.config.validation import validate_historical_odds_batch
+from jra_van_retriever.progress.race_day_state import RefreshRecord, write_refresh
 from jra_van_retriever.workflows.historical_basic import HistoricalBasicRetriever
 from jra_van_retriever.workflows.historical_odds import (
     WeeklyBatchResult,
@@ -28,6 +34,7 @@ from jra_van_retriever.workflows.race_day_odds import (
     RaceDayOddsRetriever,
     RaceDayOddsRunResult,
 )
+from jra_van_retriever.workflows.race_day_odds_plan import CapturePlan
 from jra_van_retriever.workflows.realtime import RealtimeRetriever
 
 T = TypeVar("T")
@@ -84,7 +91,8 @@ class JraVanRetriever:
             paths.jvlink_runtime_dir.mkdir(parents=True, exist_ok=True)
             paths.raw_db.parent.mkdir(parents=True, exist_ok=True)
         self._raw_db = paths.raw_db
-        self._ledger_path = paths.jvlink_runtime_dir / "historical-odds-progress.db"
+        self._runtime_dir = paths.jvlink_runtime_dir
+        self._ledger_path = progress_ledger_path(paths)
         self._odds_profile = jvlink.historical_odds
         self._odds_batch = jvlink.historical_odds_batch
         runner = JVLinkToSQLiteRunner(
@@ -94,7 +102,7 @@ class JraVanRetriever:
             validate_executable=validate_executable,
         )
         builder = JVLinkSettingBuilder(jvlink.seed_setting)
-        archive = OddsArchive(paths.raw_db)
+        archive = self._archive = OddsArchive(paths.raw_db)
         self._historical = HistoricalRetriever(
             runner,
             paths.raw_db,
@@ -225,11 +233,40 @@ class JraVanRetriever:
         validate_historical_odds_batch(self._odds_profile, self._odds_batch)
         return self._weekly.publish_complete(publisher)
 
-    def retrieve_latest(self) -> None:
-        """Retrieve the configured latest incremental race data."""
-        with AcquisitionLock(self._raw_db, self._ledger_path) as lock:
+    def retrieve_latest(
+        self,
+        publisher: Callable[[], object] | None = None,
+        *,
+        within_race_day_run: bool = False,
+    ) -> None:
+        """Retrieve the latest incremental race data and optionally publish under the lock.
+
+        A retrieval is recorded only when JV-Link reported no error for any DataSpec, so that
+        a race-day run can tell whether the race cards are recent (ADR-059). Only the holder of ``RaceDayRunLock`` may pass
+        ``within_race_day_run``.
+        """
+        with AcquisitionLock(
+            self._raw_db, self._ledger_path, within_race_day_run=within_race_day_run
+        ) as lock:
             lock.bind()
-            self._latest.retrieve()
+            started_at = datetime.now(UTC)
+            # JVLinkToSQLite may exit normally although JV-Link refused a DataSpec or its
+            # download failed. "Nothing new" is not an error.
+            result = self._latest.retrieve()
+            errors = dict(sorted((result.fatal_returncodes | result.other_errors).items()))
+            if errors:
+                print(f"latest retrieval is not counted as recent: {errors}", file=sys.stderr)
+            else:
+                self._record_refresh(started_at)
+            if publisher is not None:
+                publisher()
+
+    def _record_refresh(self, started_at: datetime) -> None:
+        try:
+            write_refresh(self._runtime_dir, RefreshRecord(started_at, datetime.now(UTC)))
+        except OSError as exc:
+            # The retrieval itself succeeded; a race-day run then refreshes again.
+            print(f"latest retrieval time not recorded: {exc}", file=sys.stderr)
 
     def retrieve_realtime(
         self,
@@ -254,10 +291,14 @@ class JraVanRetriever:
         reporter: Callable[[CaptureReport], None] | None = None,
         recovery_reporter: Callable[[int], None] | None = None,
         publisher: Callable[[RaceKey], object] | None = None,
+        max_consecutive_failures: int | None = None,
+        resuming: bool = False,
+        run_lock_held: bool = False,
     ) -> RaceDayOddsRunResult:
         """Capture all configured pre-race odds observations for one date.
 
-        ``publisher`` publishes each race after its prediction fetch (ADR-037).
+        ``publisher`` publishes each race after its prediction fetch (ADR-037). See
+        ``RaceDayOddsRetriever.retrieve`` for the options of an automatic run (ADR-059).
         """
         if self._race_day_odds is None:
             raise ValueError("[race_day_odds] is required for race-day-odds")
@@ -266,13 +307,42 @@ class JraVanRetriever:
             reporter=reporter,
             recovery_reporter=recovery_reporter,
             publisher=publisher,
+            max_consecutive_failures=max_consecutive_failures,
+            resuming=resuming,
+            run_lock_held=run_lock_held,
         )
 
-    def recover_race_day_odds(self) -> int:
+    def race_day_run_lock(self) -> RaceDayRunLock:
+        """Return the lock that reserves the raw database for a day of captures."""
+        return RaceDayRunLock(self._raw_db)
+
+    def race_day_plans(self, race_date: date) -> tuple[CapturePlan, ...]:
+        """Return the date's planned captures, or none when it has no JRA race."""
+        if self._race_day_odds is None:
+            raise ValueError("[race_day_odds] is required for race-day-odds")
+        return self._race_day_odds.plans(race_date)
+
+    def race_day_pending(self, race_date: date) -> tuple[CapturePlan, ...]:
+        """Return the date's planned captures without a final log record."""
+        if self._race_day_odds is None:
+            raise ValueError("[race_day_odds] is required for race-day-odds")
+        return self._race_day_odds.pending(race_date)
+
+    def race_day_capture_is_late(self, plan: CapturePlan, at: datetime) -> bool:
+        """Return whether the planned capture can no longer run at this time."""
+        if self._race_day_odds is None:
+            raise ValueError("[race_day_odds] is required for race-day-odds")
+        return self._race_day_odds.is_late(plan, at)
+
+    def race_day_status_counts(self, race_date: date) -> dict[tuple[str, int], dict[str, int]]:
+        """Return the date's results by (kind, minutes before the start) and status."""
+        return self._archive.capture_status_counts((f"{race_date:%Y}", f"{race_date:%m%d}"))
+
+    def recover_race_day_odds(self, *, within_race_day_run: bool = False) -> int:
         """Recover interrupted race-day captures without capturing any odds."""
         if self._race_day_odds is None:
             raise ValueError("[race_day_odds] is required for race-day-odds")
-        return self._race_day_odds.recover()
+        return self._race_day_odds.recover(within_race_day_run=within_race_day_run)
 
 
 # Keep the existing documented acquisition API name at its new owning module.

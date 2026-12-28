@@ -5,11 +5,20 @@ from unittest.mock import Mock, patch
 
 from typer.testing import CliRunner
 
-from main import app, datamart_app, model_app, preprocess_app
+from main import app, datamart_app, model_app, preprocess_app, race_day_app
 
 
 def test_application_registers_every_command_once_in_existing_order() -> None:
-    assert [group.name for group in app.registered_groups] == ["preprocess", "model", "datamart"]
+    assert [group.name for group in app.registered_groups] == [
+        "preprocess",
+        "model",
+        "datamart",
+        "race-day",
+    ]
+    assert [command.name for command in race_day_app.registered_commands] == [
+        "run",
+        "test-notification",
+    ]
     assert [command.name for command in preprocess_app.registered_commands] == ["rebuild"]
     assert [command.name for command in model_app.registered_commands] == [
         "walk-forward",
@@ -46,6 +55,10 @@ def test_application_registers_every_command_once_in_existing_order() -> None:
 
 def test_shared_data_option_passes_explicit_path_to_public_snapshot_factory(tmp_path: Path) -> None:
     config = tmp_path / "explicit-data.toml"
+    config.write_text(
+        '[paths]\nraw_db = "race.db"\nprocessed_dir = "processed"\njvlink_runtime_dir = "run"\n',
+        encoding="utf-8",
+    )
     builder = Mock()
     builder.rebuild.return_value = {"TABLE": 4}
     with patch(
@@ -61,6 +74,7 @@ def test_shared_data_option_passes_explicit_path_to_public_snapshot_factory(tmp_
 def test_shared_retrieval_options_preserve_explicit_configuration_paths(tmp_path: Path) -> None:
     data_config, jvlink_config = tmp_path / "data.toml", tmp_path / "jvlink.toml"
     retriever, builder = Mock(), Mock()
+    retriever.retrieve_latest.side_effect = lambda publisher: publisher()
     builder.update.return_value = {}
     with (
         patch("cli.jra_van_retriever.DataRetriever.from_toml", return_value=retriever) as factory,

@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from configuration.data_paths import DataPaths
+from jra_van_retriever.acquisition.jvlink_runner import JVLinkExecutionResult
 from jra_van_retriever.config.profiles import JVLinkConfig, JVLinkProfile, RaceDayOddsProfile
 from jra_van_retriever.retriever import DataRetriever
 
@@ -36,6 +37,7 @@ def test_facade_constructs_retrievers_and_delegates(tmp_path: Path) -> None:
         historical.retrieve_basic.return_value = None
         historical_type.return_value = historical
         latest = Mock()
+        latest.retrieve.return_value = JVLinkExecutionResult({})
         latest_type.return_value = latest
         realtime = Mock()
         realtime.retrieve.return_value = 15

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -49,11 +49,22 @@ class RaceDayOddsProfile(JVLinkProfile):
 
     offsets_minutes: tuple[int, ...] = (30, 10, 5, 2)
     late_tolerance_seconds: int = 60
-    execution_timeout_seconds: int = 120
+    execution_timeout_seconds: int = 30
     tc_check_timeout_seconds: int = 20
     tc_check_lead_seconds: int = 40
     # Minutes before the start of the 0B41/0B42 prediction fetch (ADR-032 Amendment 2).
     prediction_offset_minutes: int | None = None
+
+
+@dataclass(frozen=True)
+class RaceDayAutomationProfile:
+    """Limits of the automatic race-day run and the location of its notice address."""
+
+    refresh_timeout_seconds: int
+    agent_wait_seconds: int
+    # One wait per consecutive stop without data; the run gives up at the next stop.
+    retry_wait_seconds: tuple[int, ...]
+    webhook_url_file: Path
 
 
 @dataclass(frozen=True)
@@ -90,6 +101,7 @@ class JVLinkConfig:
     realtime_race: RaceKey | None = None
     historical_odds_batch: HistoricalOddsBatch | None = None
     race_day_odds: RaceDayOddsProfile | None = None
+    race_day_automation: RaceDayAutomationProfile | None = None
 
     @classmethod
     def from_toml(cls, config_path: Path) -> JVLinkConfig:
@@ -113,7 +125,10 @@ class JVLinkConfig:
             realtime_race=_optional_race_key(config, "realtime"),
             historical_odds_batch=_load_batch(config),
             race_day_odds=_load_race_day_odds(config),
+            race_day_automation=_load_race_day_automation(resolved, config),
         )
+        if loaded.race_day_automation is not None and loaded.race_day_odds is None:
+            raise ValueError("[race_day_automation] requires [race_day_odds]")
         if (
             loaded.race_day_odds is not None
             and loaded.race_day_odds.prediction_offset_minutes is not None
@@ -216,6 +231,27 @@ def _load_race_day_odds(config: dict[str, Any]) -> RaceDayOddsProfile | None:
     )
     validate_race_day_odds_profile(profile)
     return profile
+
+
+def _load_race_day_automation(
+    config_path: Path, config: dict[str, Any]
+) -> RaceDayAutomationProfile | None:
+    name = "race_day_automation"
+    if config.get(name) is None:
+        return None
+    section = _require_table(config, name)
+    if section.keys() - {field.name for field in fields(RaceDayAutomationProfile)}:
+        raise ValueError(f"[{name}] contains unsupported settings")
+    return RaceDayAutomationProfile(
+        refresh_timeout_seconds=_require_positive_int(section, "refresh_timeout_seconds", name),
+        agent_wait_seconds=_require_positive_int(section, "agent_wait_seconds", name),
+        retry_wait_seconds=_require_positive_int_tuple(
+            section, "retry_wait_seconds", name, unique=False
+        ),
+        webhook_url_file=resolve_path(
+            config_path, section.get("webhook_url_file"), field=f"[{name}].webhook_url_file"
+        ),
+    )
 
 
 def race_day_tc_profile() -> JVLinkProfile:

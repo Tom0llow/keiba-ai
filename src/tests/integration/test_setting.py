@@ -15,6 +15,7 @@ from jra_van_retriever.acquisition.setting_xml import (
 from jra_van_retriever.config.profiles import (
     JVLinkConfig,
     JVLinkProfile,
+    RaceDayAutomationProfile,
 )
 from jra_van_retriever.config.validation import validate_historical_odds_batch
 
@@ -615,10 +616,85 @@ def test_repository_config_loads_race_day_odds_profile() -> None:
     )
     assert config.race_day_odds.offsets_minutes == (30, 10, 5, 2)
     assert config.race_day_odds.late_tolerance_seconds == 60
-    assert config.race_day_odds.execution_timeout_seconds == 120
+    assert config.race_day_odds.execution_timeout_seconds == 30
     assert config.race_day_odds.prediction_offset_minutes == 5
     assert config.race_day_odds.tc_check_timeout_seconds == 20
     assert config.race_day_odds.tc_check_lead_seconds == 40
+
+
+def test_repository_config_loads_race_day_automation() -> None:
+    config = JVLinkConfig.from_toml(Path(__file__).parents[3] / "configs" / "jvlink.toml")
+
+    assert config.race_day_automation == RaceDayAutomationProfile(
+        refresh_timeout_seconds=5400,
+        agent_wait_seconds=180,
+        retry_wait_seconds=(5, 30, 60),
+        webhook_url_file=(Path.home() / ".keiba-ai" / "discord-webhook-url").resolve(),
+    )
+
+
+def test_race_day_automation_accepts_equal_waits(tmp_path: Path) -> None:
+    source = Path(__file__).parents[3] / "configs" / "jvlink.toml"
+    content = source.read_text(encoding="utf-8")
+    config_path = tmp_path / "jvlink.toml"
+    config_path.write_text(
+        content.replace("retry_wait_seconds = [5, 30, 60]", "retry_wait_seconds = [30, 30]"),
+        encoding="utf-8",
+    )
+
+    config = JVLinkConfig.from_toml(config_path)
+
+    assert config.race_day_automation is not None
+    assert config.race_day_automation.retry_wait_seconds == (30, 30)
+
+
+def test_race_day_automation_section_is_optional(tmp_path: Path) -> None:
+    source = Path(__file__).parents[3] / "configs" / "jvlink.toml"
+    content = source.read_text(encoding="utf-8")
+    config_path = tmp_path / "jvlink.toml"
+    config_path.write_text(content.split("\n[race_day_automation]\n")[0] + "\n", encoding="utf-8")
+
+    config = JVLinkConfig.from_toml(config_path)
+
+    assert config.race_day_odds is not None
+    assert config.race_day_automation is None
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("refresh_timeout_seconds = 5400", "refresh_timeout_seconds = 0", "positive integer"),
+        ("agent_wait_seconds = 180", "", "positive integer"),
+        ("retry_wait_seconds = [5, 30, 60]", "retry_wait_seconds = []", "non-empty array"),
+        ("retry_wait_seconds = [5, 30, 60]", "retry_wait_seconds = [0]", "positive integers"),
+        ("webhook_url_file = ", "webhook_url = ", "unsupported settings"),
+        ('"~/.keiba-ai/discord-webhook-url"', '""', "webhook_url_file must be a non-empty string"),
+    ],
+)
+def test_config_rejects_invalid_race_day_automation_section(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    source = Path(__file__).parents[3] / "configs" / "jvlink.toml"
+    head, section = source.read_text(encoding="utf-8").split("\n[race_day_automation]\n")
+    assert old in section
+    config_path = tmp_path / "jvlink.toml"
+    config_path.write_text(
+        head + "\n[race_day_automation]\n" + section.replace(old, new), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match=message):
+        JVLinkConfig.from_toml(config_path)
+
+
+def test_race_day_automation_requires_race_day_odds(tmp_path: Path) -> None:
+    source = Path(__file__).parents[3] / "configs" / "jvlink.toml"
+    head, rest = source.read_text(encoding="utf-8").split("\n[race_day_odds]\n")
+    automation = rest.split("\n[race_day_automation]\n")[1]
+    config_path = tmp_path / "jvlink.toml"
+    config_path.write_text(f"{head}\n[race_day_automation]\n{automation}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"requires \[race_day_odds\]"):
+        JVLinkConfig.from_toml(config_path)
 
 
 def test_config_without_race_day_odds_section_still_loads(tmp_path: Path) -> None:
@@ -646,11 +722,11 @@ def test_config_without_race_day_odds_section_still_loads(tmp_path: Path) -> Non
         ("offsets_minutes = [30, 10, 5, 2]", 'offsets_minutes = ["5"]', "positive integers"),
         ("late_tolerance_seconds = 60", "late_tolerance_seconds = 0", "positive integer"),
         ("late_tolerance_seconds = 60", "", "positive integer"),
-        ("execution_timeout_seconds = 120", "execution_timeout_seconds = 0", "positive integer"),
-        ("execution_timeout_seconds = 120", "execution_timeout_seconds = -1", "positive integer"),
-        ("execution_timeout_seconds = 120", "execution_timeout_seconds = 1.5", "positive integer"),
-        ("execution_timeout_seconds = 120", "execution_timeout_seconds = true", "positive integer"),
-        ("execution_timeout_seconds = 120", "", "positive integer"),
+        ("execution_timeout_seconds = 30", "execution_timeout_seconds = 0", "positive integer"),
+        ("execution_timeout_seconds = 30", "execution_timeout_seconds = -1", "positive integer"),
+        ("execution_timeout_seconds = 30", "execution_timeout_seconds = 1.5", "positive integer"),
+        ("execution_timeout_seconds = 30", "execution_timeout_seconds = true", "positive integer"),
+        ("execution_timeout_seconds = 30", "", "positive integer"),
         ("prediction_offset_minutes = 5", "prediction_offset_minutes = 2", "3 through 5"),
         ("prediction_offset_minutes = 5", "prediction_offset_minutes = 6", "3 through 5"),
         ("prediction_offset_minutes = 5", 'prediction_offset_minutes = "5"', "positive integer"),

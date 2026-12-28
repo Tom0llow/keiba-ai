@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: #27, #29（Amendment 1）, #37（Amendment 2）, #79（Amendment 3）
 - Supersedes: N/A
-- Superseded by: [ADR-049](ADR-049-handle-race-day-start-time-changes.md)（発走時刻変更に追従しない取得予定、同じRisks行、取得予定の更新を送るFollow-upのみ）
+- Superseded by: [ADR-049](ADR-049-handle-race-day-start-time-changes.md)（発走時刻変更に追従しない取得予定、同じRisks行、取得予定の更新を送るFollow-upのみ）、[ADR-059](ADR-059-run-race-day-captures-automatically-and-recover-from-stops.md)（Amendment 1の120秒とほかのモードのrunnerを変えないこと、Amendment 3の人がサービスを確認・開始すること、Risksの4行、Operational Impactの起動と排他のみ）
 
 ---
 
@@ -235,12 +235,12 @@ Reason not selected:
 | JVLinkToSQLiteがstagingを作り直すか追記するかが繰り返し実行で未確認 | 前回の行を今回の取得と誤認する | 取得前の退避・初期化と同一レース1行の検査 |
 | 発走前の中間オッズで子表が全組合せを返すか未確認 | 一部の組合せが欠ける | `child_observed_rows`で事後に確認する |
 | 発走時刻の変更に追従しない | 変更レースの取得時点がずれる | 基準時刻と実測時計を記録し、事後に補正する |
-| 常駐中のスリープ・認証切れ・ネットワーク断 | 取得が欠ける | 失敗を記録し、復旧は行わない |
-| `JVLinkAgent`の停止 | 停止後の取得が失敗し、後続の取得が遅れる | `JVOpen`/`JVRTOpen`の`-211`・`-303`を検知した取得を記録して`race-day-odds`を終了し、stderrで通知する。人がサービスを確認・開始し、`--date`で起動し直す（Amendment 3） |
+| 常駐中のスリープ・認証切れ・ネットワーク断 | 取得が欠ける | 失敗を記録する。自動の実行では、続けて失敗したら停止として扱い、再開と通知を行う（ADR-059）。手動の実行は次の取得へ進む |
+| `JVLinkAgent`の停止 | 停止後の取得が失敗し、後続の取得が遅れる | `JVOpen`/`JVRTOpen`の`-211`・`-303`を検知した取得を記録して`race-day-odds`を終了する（Amendment 3）。自動の実行では、サービスが戻るのを待って残りから再開し、戻らなければ通知する（ADR-059） |
 | JVLinkToSQLiteが応答しない | その時点の取得が欠ける | `execution_timeout_seconds`で打ち切り、`failed/jvlink_error`として次の取得へ進む（Amendment 1）。途中の出力に`JVOpen`/`JVRTOpen`の`-211`・`-303`があれば、記録した後に終了する（Amendment 3） |
 | タイムアウトでkillした後にJV-Linkの別のプロセスが残るかが未確認 | 次の取得のstagingに前の行が混ざる | 取得前の退避・初期化と同一レース1行の検査で、archiveには入れない |
-| TTYでない実行で、killした後もJVLinkToSQLiteの出力を握る別のプロセスが残る | 出力の読取が終わらず、タイムアウトが戻らずに常駐が止まる | 未確認。kill後の待機に上限を設けるか、プロセスツリーごと終了するかは後続課題とする |
-| 完全なParquet出力との重なり | 書込みが`database is locked`で失敗し、取得が欠けるか当日の取得が止まる | 運用で重ねない。出力側との排他は後続課題とする |
+| TTYでない実行で、killした後もJVLinkToSQLiteの出力を握る別のプロセスが残る | 出力の読取が終わらず、タイムアウトが戻らずに常駐が止まる | TTYかどうかによらず同じ経路で実行し、パイプの終わりを待ち続けない（#59、ADR-059） |
+| 完全なParquet出力との重なり | 書込みが`database is locked`で失敗し、取得が欠けるか当日の取得が止まる | 1日を通したロックで、race-day-oddsの実行中は出力を始めない（#30、ADR-059） |
 | 中断で残ったロールバックジャーナル | 読取専用の接続では巻き戻せない | 取得記録の検査は読み書き接続で開き、SQLiteに巻き戻させる |
 
 ---
@@ -303,3 +303,4 @@ Reason not selected:
 | 2026-11-12 | Accepted | Amendment 2: freezeの時刻の0B41/0B42の予測用の取得と、レース別Parquetへの公開を追加（ADR-037） |
 | 2026-11-20 | Accepted | Amendment 3: `JVOpen`/`JVRTOpen`の`-211`・`-303`で残りの取得を実行せずに停止する挙動を追加（#79） |
 | 2026-11-25 | Accepted | ADR-049が、発走時刻変更に追従しない取得予定（決定）、同じRisks行、取得予定の更新を送るFollow-upを置き換えた（TC確認、`kind="capture"`の再計画、TC確認の記録、`effective_start_at`、繰上げの保留の印）。取得記録の`status`（決定の一覧）に`held`（繰上げで予測用の取得を保留）を加えた |
+| 2026-12-25 | Accepted | ADR-059が、実行タイムアウトの値（120秒から30秒）、runnerの経路（TTYかどうかによらず同じ）、`JVLinkAgent`の停止からの復旧、完全なParquet出力との排他、人が起動する運用を改めた。取得する内容、時点、保存形式、分類は変えない |

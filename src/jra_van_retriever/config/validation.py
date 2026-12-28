@@ -65,14 +65,14 @@ def _require_positive_int(section: dict[str, Any], key: str, section_name: str) 
 
 
 def _require_positive_int_tuple(
-    section: dict[str, Any], key: str, section_name: str
+    section: dict[str, Any], key: str, section_name: str, *, unique: bool = True
 ) -> tuple[int, ...]:
     value = section.get(key)
     if not isinstance(value, list) or not value:
         raise ValueError(f"[{section_name}].{key} must be a non-empty array")
     if any(type(item) is not int or item <= 0 for item in value):
         raise ValueError(f"[{section_name}].{key} must contain positive integers")
-    if len(value) != len(set(value)):
+    if unique and len(value) != len(set(value)):
         raise ValueError(f"[{section_name}].{key} must not contain duplicates")
     return tuple(value)
 

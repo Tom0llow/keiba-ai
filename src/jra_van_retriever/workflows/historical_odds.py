@@ -12,7 +12,11 @@ from typing import TypeVar
 from zoneinfo import ZoneInfo
 
 from domain.race_key import RaceKey
-from jra_van_retriever.acquisition.acquisition_lock import AcquisitionBlocked, AcquisitionLock
+from jra_van_retriever.acquisition.acquisition_lock import (
+    AcquisitionBlocked,
+    AcquisitionLock,
+    refuse_during_race_day_run,
+)
 from jra_van_retriever.acquisition.jvlink_runner import (
     JVLinkToSQLiteRunner,
 )
@@ -125,6 +129,7 @@ class WeeklyHistoricalOddsRetriever:
         now = self._clock()
         effective_cutoff = cutoff or (now.date() - timedelta(days=1))
         if plan_only:
+            refuse_during_race_day_run(self._database)
             snapshot = read_raw_snapshot(
                 self._database, self._odds_profile, self._batch, effective_cutoff
             )

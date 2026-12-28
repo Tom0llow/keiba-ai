@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Closes #31（PR #116）、Refs #57・#108
 - Supersedes: N/A
-- Superseded by: N/A
+- Superseded by: [ADR-059](ADR-059-run-race-day-captures-automatically-and-recover-from-stops.md)（要件の表にある、取得1回の上限の120秒のみ）
 
 ---
 
@@ -335,3 +335,4 @@ PR #116で次の文書を更新した。
 | 2026-11-24 | Proposed | `0B14`の`RT_TC_INFO`の実測と中間ゲートの決定に基づき、当日の発走時刻変更の扱いの方針を提案した |
 | 2026-11-25 | Proposed | 人の決定により、方針に絞り仕組みの細部を「実装で決める事項」とした。繰上げの印をその日の間は消さないこと、TC行をその日の中で蓄積すること、実装を1つのPRで行いそのPRでAcceptedにすることを加えた |
 | 2026-11-25 | Accepted | PR #116で決定1〜6を実装し、「実装での決定」を書き足した。決定5の保留の理由を、特徴量`race_day_fetch_held: start_moved_earlier`・PL予測`features_not_published`・購入案`prediction_not_published`とした（人の決定） |
+| 2026-12-25 | Accepted | ADR-059が、取得1回の上限（`execution_timeout_seconds`）を120秒から30秒に改めた。TC確認の時点、上限時間、記録は変えない |
