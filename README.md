@@ -411,13 +411,15 @@ uv run pytest
 
 ## 開発workflow
 
-Claude CodeとCodexは、ADR-031（`docs/rules/agent-collaboration.md`）に従って協働する。
-軽微でない変更は、Claude Codeで`/cc-task`を使って実行する。
+Claude CodeとCodexは、ADR-031とADR-067（`docs/rules/agent-collaboration.md`）に従い、着手からPR作成
+までを一続きに行う。軽微でない変更は、Issueの番号か要件をClaude Codeに伝えて始める（`/cc-task`でも
+始められる）。人間が関わるのは、次の1と4だけである。
 
-1. Claude Codeが`.handoff/<task-id>/plan.md`を書き、人間が承認する。
-2. Codexが`.worktrees/<task-id>/`で実装し、Claude Codeが結果を検証して、二系統の独立した
-   レビュー（Claudeのサブエージェント + Codex）を行う。
-3. Claude Codeが`keiba-ai-agent` GitHub AppとしてpushしてPRを作成し、CIに対応する。
+1. Claude CodeがIssueとコードを調べ、大枠の方向性と曖昧な点を一度にまとめて示し、人間が答える。
+2. Claude Codeが`.handoff/<task-id>/plan.md`を書く。Codexが`.worktrees/<task-id>/`で実装し、Claude Codeが
+   結果を検証して、二系統の独立したレビュー（Claudeのサブエージェント + Codex）を行う。利用上限などで
+   Codexが使えないときは、その部分をClaude Codeとサブエージェントが代わる。
+3. Claude Codeがコミットし、`keiba-ai-agent` GitHub AppとしてpushしてPRを作成し、CIに対応する。
 4. 人間がGitHub上でPRをレビュー・承認し、マージする。`main`のrulesetは、最新のpushに対する
    人間の承認を必須とし、Appによるマージを防ぐ。
 

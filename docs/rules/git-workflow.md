@@ -19,7 +19,12 @@ The trust boundary is enforced by GitHub, not by local wrappers (ADR-031):
   `.github/workflows/`.
 
 Local Claude Code permissions and Codex execution rules are defense in depth;
-they do not replace the server-side rules.
+they do not replace the server-side rules. `.claude/settings.json` allows the
+commands that the `cc-task` lifecycle needs, so that it runs from the direction
+check to the PR without a permission prompt (ADR-067). The rules match command
+text, so use the command form that the skills show. Claude Code ignores these
+allow rules until the human has trusted the checkout in its trust dialog. They
+do not limit what an allowed command such as pytest starts.
 
 The App also has Issues read and write permission (ADR-033). GitHub enforces
 only that permission: an installation token can create, edit, comment on,
@@ -91,7 +96,9 @@ One commit should represent one coherent logical change. Do not mix unrelated
 refactors, formatting, dependency upgrades, or generated content.
 
 - Claude Code commits only inside the `cc-task` lifecycle or when the user asks.
-- Codex never commits.
+  Inside the lifecycle, the confirmed direction authorizes commits, pushes to
+  `agent/<task-id>`, and the PR; do not ask again for each one.
+- Codex and subagents never commit.
 - Do not amend or rewrite pushed commits; push a new commit instead.
 
 ## 6. Remote operations

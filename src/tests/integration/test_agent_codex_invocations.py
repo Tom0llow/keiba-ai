@@ -11,8 +11,8 @@ pytestmark = pytest.mark.integration
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 CLAUDE_SKILLS = REPOSITORY_ROOT / ".claude" / "skills"
-MODEL_FLAG = '-m "$CODEX_MODEL"'
-EFFORT_FLAG = '-c "model_reasoning_effort=\\"$CODEX_EFFORT\\""'
+MODEL_FLAG = "-m <codex-model>"
+EFFORT_FLAG = "-c 'model_reasoning_effort=\"<codex-effort>\"'"
 MODEL_SLUG_PATTERN = re.compile(r"\bgpt-\d")
 CODEX_EXEC_PATTERN = re.compile(r"\bcodex\b.*\bexec\b")
 
@@ -87,16 +87,16 @@ def test_codex_exec_commands_only_use_fenced_code_blocks() -> None:
             "A prose mention of codex exec must not count.",
             "```bash",
             "codex --profile deep exec \\",
-            '  -m "$CODEX_MODEL"',
+            "  -m <codex-model>",
             "```",
             "```text",
-            'codex exec -m "$CODEX_MODEL"',
+            "codex exec -m <codex-model>",
             "```",
         ],
         "example/SKILL.md",
     ) == [
-        (3, 'codex --profile deep exec -m "$CODEX_MODEL"'),
-        (7, 'codex exec -m "$CODEX_MODEL"'),
+        (3, "codex --profile deep exec -m <codex-model>"),
+        (7, "codex exec -m <codex-model>"),
     ]
 
 
@@ -105,17 +105,17 @@ def test_codex_exec_continuation_stops_at_closing_fence() -> None:
         [
             "```bash",
             "codex --profile deep exec \\",
-            '  -m "$CODEX_MODEL" \\',
+            "  -m <codex-model> \\",
             "```",
             "A prose mention of codex exec must not count.",
             "```text",
-            'codex exec -m "$CODEX_MODEL"',
+            "codex exec -m <codex-model>",
             "```",
         ],
         "example/SKILL.md",
     ) == [
-        (2, 'codex --profile deep exec -m "$CODEX_MODEL"'),
-        (7, 'codex exec -m "$CODEX_MODEL"'),
+        (2, "codex --profile deep exec -m <codex-model>"),
+        (7, "codex exec -m <codex-model>"),
     ]
 
 
