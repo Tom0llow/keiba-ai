@@ -4,7 +4,7 @@
 - Date: 2026-11-08
 - Decision Owners: Repository maintainers
 - Supersedes: ADR-001, ADR-016
-- Superseded by: N/A
+- Superseded by: ADR-067（決定1のうち、人間が計画を承認することと、Codexを必ず使うことのみ）
 
 ## Context
 
@@ -164,3 +164,6 @@ ADR-016時点のコミットからguarded workflowを復元し、guardを再イ�
 [ADR-033](ADR-033-track-follow-up-work-in-github-issues.md)は、この決定を置換せずに拡張する。
 AppにIssuesのRead and write権限を付与し、helperが許可する`gh`サブコマンドへ`issue`の
 `create`、`view`、`list`、`comment`、`edit`を加える。
+
+[ADR-067](ADR-067-run-tasks-to-pr-without-stops-and-use-codex-when-available.md)は、決定1のうち2点だけを
+置き換える。計画の承認を着手時の方向性の確認に改め、Codexが使えないときはClaude Codeが代わる。

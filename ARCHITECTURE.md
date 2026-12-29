@@ -35,7 +35,7 @@ uv run pytest
 
 ## 開発自動化
 
-ADR-031は、Claude CodeとCodexが協働する方法と、信頼を強制する場所を定める。役割と引き継ぎは
+ADR-031とADR-067は、Claude CodeとCodexが協働する方法と、信頼を強制する場所を定める。役割と引き継ぎは
 `docs/rules/agent-collaboration.md`に、Git、PR、CI、マージの規則は
 `docs/rules/git-workflow.md`にある。
 
@@ -54,9 +54,13 @@ scripts/github-app/github-app.ps1   # App JWTをインストールトークン�
 scripts/race-day/                   # race-day runのタスクの定義と登録（ADR-059）
 ```
 
-- Claude Codeは、タスクの設計と調整、Codexの出力の検証、二系統の独立したレビューを行い、
+- Claude Codeは、タスクの設計と調整、実装の検証、二系統の独立したレビューを行い、
   エージェントによるGit・GitHubへの書き込みをすべて`keiba-ai-agent` GitHub Appとして行う。
-  Codexは、Gitの変更、`gh`、ネットワークアクセスを使わずに`.worktrees/<task-id>/`で実装する。
+  Codexは、使えるときに、Gitの変更、`gh`、ネットワークアクセスを使わずに`.worktrees/<task-id>/`で
+  実装し、読み取り専用のレビューを行う。使えないときは、人間に確かめずにClaude Codeが代わる。
+- 人間が関わるのは、着手時の方向性の確認と、PRのレビュー・マージの2か所である。
+- `.claude/settings.json`は、方向性の確認からPR作成までに必要なコマンドを許可する。スキルに書いた
+  コマンドと許可が一致することを、`src/tests/integration/test_agent_workflow_contract.py`が検証する。
 - `github-app.ps1`は、リポジトリの外に保管した秘密鍵でRS256のApp JWTに署名し、このリポジトリに
   限定した1時間有効のインストールトークンと交換する。Gitの資格情報プロトコルには
   `x-access-token`のpush URLに対してだけ応答し、allow-listにある`gh`のサブコマンドだけを

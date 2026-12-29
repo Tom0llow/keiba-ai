@@ -58,6 +58,9 @@ The agent-workflow integration tests need PowerShell 7 (`pwsh`) on `PATH`:
 symbolic links in `.claude/skills/` (on Windows: Developer Mode and
 `core.symlinks=true`). A missing `pwsh` or a link checked out as a text file is
 a test failure, not a reason to skip.
+`src/tests/integration/test_agent_workflow_contract.py` checks that the commands
+in the `cc-*` skills match the allow rules in `.claude/settings.json`; when you
+change one, change the other in the same commit.
 
 ## 3. Behavior changes
 

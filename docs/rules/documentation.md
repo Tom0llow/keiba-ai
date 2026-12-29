@@ -18,12 +18,12 @@ it.
 | --- | --- |
 | English | `AGENTS.md`, `CLAUDE.md`, `docs/rules/`, `.agents/skills/`, `.claude/skills/`, `.claude/agents/` |
 | English | Tool configuration and its comments: `.codex/`, `.claude/settings.json`, `.github/` except `pull_request_template.md`, `.vscode/`, `.gitignore`, `.pre-commit-config.yaml`, `pyproject.toml`, `configs/` |
-| English | Handoff files in `.handoff/<task-id>/` other than `plan.md` and `pr-body.md` |
+| English | Handoff files in `.handoff/<task-id>/` other than `plan.md`, `pr-body.md`, and `issue-<n>.md`, and `.handoff/codex-status.md` |
 | English | Source code comments, docstrings, log and CLI messages, commit messages, and PR titles |
 | Japanese | `README.md` and `ARCHITECTURE.md` |
 | Japanese | Everything under `docs/` except `docs/rules/`: ADRs, table definitions, data assessments, preprocessing records, requirements, specifications, discussions, experiments, and design and refactoring records |
 | Japanese | PR bodies (`.github/pull_request_template.md` and `.handoff/<task-id>/pr-body.md`) and `.handoff/<task-id>/plan.md` |
-| Japanese | GitHub Issue bodies and comments; Issue titles are short Japanese or English names |
+| Japanese | GitHub Issue bodies (including `.handoff/<task-id>/issue-<n>.md`) and comments; Issue titles are short Japanese or English names |
 
 Test data and fixtures may contain Japanese values.
 
