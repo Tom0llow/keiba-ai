@@ -110,12 +110,20 @@ def fit_regression_booster(
     valid_features: Float32Array,
     valid_target: FloatArray,
     settings: TreeSettings,
+    *,
+    train_weights: FloatArray | None = None,
+    valid_weights: FloatArray | None = None,
 ) -> StageBooster:
-    """Minimise the squared error of the target, stopping early on the validation rows."""
+    """Minimise the squared error of the target, stopping early on the validation rows.
+
+    The optional weights scale the squared error of each row in both splits.
+    """
     module = load_lightgbm()
     dataset = cast(Callable[..., object], module.__dict__["Dataset"])
-    train_set = dataset(train_features, label=train_target)
-    valid_set = dataset(valid_features, label=valid_target, reference=train_set)
+    train_set = dataset(train_features, label=train_target, weight=train_weights)
+    valid_set = dataset(
+        valid_features, label=valid_target, weight=valid_weights, reference=train_set
+    )
     parameters = {**settings.parameters, "objective": "regression_l2"}
     return _train(module.__dict__, parameters, train_set, valid_set, settings, None)
 

@@ -73,10 +73,23 @@ class WalkForwardResult:
 
 
 @dataclass(frozen=True)
-class _Calendar:
+class StageCalendar:
+    """Hold the race-level times that decide a yearly split.
+
+    Results may be given for the leading races only; the others count as not yet usable.
+    """
+
     years: IntArray
     freeze_at: tuple[datetime, ...]
     label_usable_after: tuple[datetime, ...]
+
+    @classmethod
+    def of(cls, inputs: StageInputs, label_usable_after: tuple[datetime, ...]) -> StageCalendar:
+        """Return the calendar of all input races from the results known so far."""
+        waiting = len(inputs.race_ids) - len(label_usable_after)
+        if waiting < 0:
+            raise ValueError("results cover more races than the inputs")
+        return cls(inputs.years, inputs.freeze_at, label_usable_after + (_NOT_YET,) * waiting)
 
 
 def predict_yearly(
@@ -104,11 +117,7 @@ def predict_yearly(
     _check_labels(inputs, labels, settings.last_year)
     if delayed is not None:
         _check_delayed(inputs, delayed, settings)
-    calendar = _Calendar(
-        inputs.years,
-        inputs.freeze_at,
-        labels.label_usable_after + (_NOT_YET,) * (len(inputs.race_ids) - len(labels.race_ids)),
-    )
+    calendar = StageCalendar.of(inputs, labels.label_usable_after)
     winner_plans = plan_yearly_folds(
         calendar,
         train_start_year=settings.winner_train_start_year,
@@ -250,4 +259,4 @@ def _split(plan: YearlyFoldPlan, labels: StageLabels, *, places: bool) -> dict[s
     }
 
 
-__all__ = ["WalkForwardResult", "WalkForwardSettings", "predict_yearly"]
+__all__ = ["StageCalendar", "WalkForwardResult", "WalkForwardSettings", "predict_yearly"]

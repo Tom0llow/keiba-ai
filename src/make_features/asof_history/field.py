@@ -33,12 +33,15 @@ _EARLY = _POSITION["early_rel"]
 class RaceFeatures:
     """Hold the complete feature rows of one race's runners.
 
-    ``runners`` marks the given card rows; ``values`` follows ``contract.ASOF_COLUMNS``.
+    ``runners`` marks the given card rows; ``values`` follows ``contract.ASOF_COLUMNS``. The
+    quinella fields are those of ``market.RaceMarket``.
     """
 
     runners: BoolArray
     published_minute: int
     values: npt.NDArray[np.float32]
+    quinella_minute: int
+    quinella_odds: FloatArray
 
 
 def calculate_race(
@@ -57,7 +60,13 @@ def calculate_race(
     rows = base[market.runners]
     values = np.concatenate((rows, _against_runners(rows), market.values), axis=1)
     assert values.shape[1] == len(ASOF_COLUMNS)
-    return RaceFeatures(market.runners, market.published_minute, values.astype(np.float32))
+    return RaceFeatures(
+        market.runners,
+        market.published_minute,
+        values.astype(np.float32),
+        market.quinella_minute,
+        market.quinella_odds,
+    )
 
 
 def _against_runners(base: npt.NDArray[np.float32]) -> FloatArray:

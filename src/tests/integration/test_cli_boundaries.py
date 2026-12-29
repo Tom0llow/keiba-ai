@@ -16,7 +16,7 @@ CLI_DIRECTORY = Path(__file__).resolve().parents[2] / "cli"
 FUNCTIONAL_CLI_MODULES = tuple(
     path.stem
     for path in sorted(CLI_DIRECTORY.glob("*.py"))
-    if path.stem not in {"__init__", "json_io", "notification", "options"}
+    if path.stem not in {"__init__", "json_io", "notification", "options", "stage_inputs"}
 )
 
 
@@ -63,7 +63,7 @@ def test_functional_cli_modules_include_known_modules() -> None:
         "real_market",
         "reference_input",
     }.issubset(FUNCTIONAL_CLI_MODULES)
-    assert not {"__init__", "json_io", "notification", "options"}.intersection(
+    assert not {"__init__", "json_io", "notification", "options", "stage_inputs"}.intersection(
         FUNCTIONAL_CLI_MODULES
     )
 

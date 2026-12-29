@@ -113,8 +113,35 @@ def test_quinella_shares_halve_the_pairs_of_each_horse() -> None:
     np.testing.assert_allclose(_column(market, "m5_l2"), expected)
 
 
+def test_the_quinella_of_every_pair_of_runners_comes_from_the_freeze_publication() -> None:
+    race = _race()
+    # Horse 2 leaves the win market at freeze, so its pairs belong to no runner.
+    without_second = win_place_row(race, 5, [2.0, None, *ODDS[2:]])
+    market = _read(replace(race, o1=(without_second,)))
+    price = np.array([ODDS[0], *ODDS[2:]]) * (1 + 5 / 900)
+    low, high = np.triu_indices(5, 1)
+
+    assert isinstance(market, RaceMarket)
+    assert market.quinella_minute == START - 5
+    np.testing.assert_allclose(market.quinella_odds, np.round(price[low] * price[high] / 2, 1))
+
+
+def test_an_unpriced_pair_and_an_older_quinella_are_reported_as_they_are() -> None:
+    race = _race()
+    older = {**quinella_row(race, 30, ODDS), "OddsUmarenInfo0Odds": "------"}
+    market = _read(replace(race, o2=(older, quinella_row(race, 4, ODDS))))
+
+    assert isinstance(market, RaceMarket)
+    assert market.quinella_minute == START - 30
+    assert np.flatnonzero(np.isnan(market.quinella_odds)).tolist() == [0]
+
+
 def test_a_missing_quinella_leaves_only_its_columns_missing() -> None:
     market = _read(replace(_race(), o2=()))
+    assert isinstance(market, RaceMarket)
+    assert market.quinella_minute == -1
+    assert market.quinella_odds.shape == (15,)
+    assert np.isnan(market.quinella_odds).all()
     for name in ("m5_l2", "m5_tq", "qmv_30", "q_vs_w"):
         assert np.isnan(_column(market, name)).all()
     assert np.isfinite(_column(market, "m5_lq")).all()
