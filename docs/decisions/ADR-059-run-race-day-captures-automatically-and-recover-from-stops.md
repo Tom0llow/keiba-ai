@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Refs #141, Closes #30, Closes #59, Refs #57, Refs #144
 - Supersedes: [ADR-041](ADR-041-keep-freeze-at-five-minutes-and-present-by-sales-close.md)の決定3のうち当日の朝に取得しないこととコードによる排他をしないこと、決定4のうちrace-day-oddsを人が起動すること。[ADR-032](ADR-032-capture-race-day-odds-for-all-bet-types.md)のAmendment 1の実行タイムアウトの値とほかのモードのrunnerを変えないこと、Amendment 3の人がサービスを確認・開始すること。[ADR-049](ADR-049-handle-race-day-start-time-changes.md)の要件の表にある、取得1回の上限の120秒（30秒とする）
-- Superseded by: N/A
+- Superseded by: [ADR-066](ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)（決定1と決定8の一部。その日の取得が終わった後の起動で、収支の通知を行う）
 
 ---
 
@@ -199,3 +199,4 @@ Reason not selected: 5分ごとの起動で足りる。
 | --- | --- | --- |
 | 2026-12-25 | Accepted | 開催日の取得の自動化、停止からの復旧、1日を通した排他、Discordへの通知を決定 |
 | 2026-12-27 | Accepted | マージ前の最終レビューを受け、土日に開催がないと決めたときの通知（人の決定）、種別を示さないJV-Linkのエラー、予定時刻の直後の取得の扱い、解決した失敗の通知を送らないことを加えた |
+| 2026-12-29 | Accepted | [ADR-066](ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)が、その日の取得が終わった後の起動に、記録した購入の収支の通知を加えた。取得、復旧、取得の通知は変えない |

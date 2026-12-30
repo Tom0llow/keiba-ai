@@ -17,7 +17,7 @@
 | 取得元 | 採用した取得境界はJRA-VAN/JV-Link → JVLinkToSQLite（ADR-005）。個別データの原本版・利用条件はTo confirm。 |
 | 技術的な目的 | raw のユーザー表。入力表の各行・各列を同名のParquetへ保存する。 |
 | 業務上の目的・行粒度 | To confirm。物理的には入力1行に出力1行が対応する。 |
-| 利用先 | ADR-042の確定オッズの補正の評価（`model evaluate-final-odds`）が、単勝・複勝・馬連の確定の払戻と旗を読む（[下の節](#確定オッズの補正で使う列adr-042)）。学習・予測での利用はない。 |
+| 利用先 | ADR-042の確定オッズの補正の評価（`model evaluate-final-odds`）が、単勝・複勝・馬連の確定の払戻と旗を読む（[下の節](#確定オッズの補正で使う列adr-042)）。ADR-066の収支の通知が、8券種の払戻と返還を、raw DBの同じ表から読む（[その次の節](#収支の通知で使う列adr-066)）。学習・予測での利用はない。 |
 | 作成・更新方法 | `uv run python src/main.py preprocess rebuild`。一時領域で完成・検証後に `CURRENT` を切り替える。 |
 | 更新頻度 | To confirm。 |
 | データ管理責任者 | To confirm |
@@ -57,6 +57,20 @@ JV-Dataの仕様書との照合はしていない。
 
 空の枠（null、空文字列、空白、`00`・`0000`）は払戻がないものとして読み飛ばす。払戻があるのに馬番・組がない、9桁でない、
 馬番が01〜28でない、同じ馬番・組が重なる場合は、行の誤りとして評価を止める。
+
+## 収支の通知で使う列（ADR-066）
+
+[ADR-066](../decisions/ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)の`models/serialization/ticket_payouts.py`が、
+raw DBの`NL_HR_PAY`と、速報の払戻（`0B12`の`RT_HR_PAY`。列は同じで、`headDataKubun`が`1`）を読む。
+
+| 列 | 利用の規則 |
+| --- | --- |
+| `headDataKubun` | `2`を確定、`1`を速報、`9`を取りやめとし、それ以外の行は使わない。 |
+| `TokubaraiFlag{i}`・`FuseirituFlag{i}` | `i`と券種の対応は、JVLinkToSQLiteの表の定義にある列の説明による: 0 単勝、1 複勝、2 枠連、3 馬連、4 ワイド、5 予備、6 馬単、7 3連複、8 3連単。`1`の券種は精算せず、払戻の列も読まない。全行が`0`なので、データでは確かめていない。 |
+| `HenkanUma{i}`・`HenkanWaku{i}`・`HenkanDoWaku{i}` | 馬番`i+1`、枠番`i+1`、枠番`i+1`の同枠の返還。2000年以後の返還のあった3,096レースのうち3,091で、枠と同枠は出走表から計算した値と一致した。 |
+| `PayTansyo`・`PayFukusyo`・`PayWakuren`の`Umaban` | 馬番2桁。枠連だけは、枠番1桁を2つ並べる（例: `24`は2枠と4枠）。 |
+| `PayUmaren`・`PayWide`・`PayUmatan`・`PaySanrenpuku`・`PaySanrentan`の`Kumi` | 馬番2桁を並べる。馬単と3連単は着順の順、ほかは昇順である。 |
+| 各券種の`Pay` | 100円あたりの円、9桁。空の枠は払戻がないものとする。組と金額の片方だけがある行や、桁の違う行は、精算できないレースとする。 |
 
 ## 列定義
 

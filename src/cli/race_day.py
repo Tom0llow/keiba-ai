@@ -1,8 +1,9 @@
-"""Run the automatic race-day captures and check their notices (ADR-059)."""
+"""Run the automatic race-day captures and their notices (ADR-059, ADR-066)."""
 
 from __future__ import annotations
 
 import io
+import sqlite3
 import sys
 import traceback
 from collections.abc import Iterator
@@ -19,9 +20,13 @@ from cli.notification import DiscordNotifier
 from cli.options import DataConfigOption, JVLinkConfigOption
 from configuration.data_paths import DataPaths
 from data.storage.snapshot_builder import SnapshotBuilder
-from jra_van_retriever.acquisition.acquisition_lock import RaceDayRunLock
+from jra_van_retriever.acquisition.acquisition_lock import RaceDayRunActive, RaceDayRunLock
 from jra_van_retriever.acquisition.windows_process import process_with_image_name_exists
-from jra_van_retriever.config.profiles import JVLinkConfig, RaceDayAutomationProfile
+from jra_van_retriever.config.profiles import (
+    JVLinkConfig,
+    ProfitReportProfile,
+    RaceDayAutomationProfile,
+)
 from jra_van_retriever.retriever import DataRetriever
 from jra_van_retriever.workflows.race_day_automation import RaceDayAutomation, Reporter
 from jra_van_retriever.workflows.race_day_odds import CaptureReport, RaceDayOddsRunResult
@@ -110,7 +115,8 @@ def race_day_run(
     """Capture today's race-day odds if today is a race day, recovering from stops.
 
     The scheduled task starts this command every five minutes; it ends at once when
-    nothing is left to do.
+    nothing is left to do. After the day's captures it also sends the profit of the
+    recorded purchases, when that is configured.
     """
     runtime_dir = DataPaths.from_toml(data_config).jvlink_runtime_dir
     now = datetime.now(_JST)
@@ -124,6 +130,7 @@ def race_day_run(
                 runtime_dir,
                 DiscordNotifier(settings.webhook_url_file).send,
             ).run()
+            _send_profit_reports(data_config, jvlink_config)
         except KeyboardInterrupt:
             code = 130
         except Exception:
@@ -140,17 +147,73 @@ def race_day_test_notification(
     wait_seconds: Annotated[
         float, typer.Option("--wait-seconds", min=1.0, help="Time to wait for the answer.")
     ] = 20.0,
+    profit: Annotated[
+        bool, typer.Option("--profit", help="Test the webhook of the daily profit notice.")
+    ] = False,
 ) -> None:
     """Send one test notice to the configured Discord webhook."""
-    notifier = DiscordNotifier(_settings(jvlink_config).webhook_url_file)
+    if profit:
+        name, address = "収支", _profit_settings(jvlink_config).webhook_url_file
+    else:
+        name, address = "オッズ取得", _settings(jvlink_config).webhook_url_file
     try:
-        sent = notifier.send("🔔 オッズ取得の通知のテストです。").result(timeout=wait_seconds)
+        sent = (
+            DiscordNotifier(address)
+            .send(f"🔔 {name}の通知のテストです。")
+            .result(timeout=wait_seconds)
+        )
     except TimeoutError:
         sent = False
     if not sent:
         typer.echo("test notice was not accepted", err=True)
         raise typer.Exit(code=1)
     typer.echo("test notice sent")
+
+
+def race_day_report_profit(
+    day: Annotated[
+        datetime, typer.Option("--date", formats=["%Y-%m-%d"], help="Race day (YYYY-MM-DD).")
+    ],
+    data_config: DataConfigOption = Path("configs/data.toml"),
+    jvlink_config: JVLinkConfigOption = Path("configs/jvlink.toml"),
+) -> None:
+    """Print the profit notice of one race day without sending or retrieving anything."""
+    from cli.profit_report import profit_report_text
+
+    settings = _profit_settings(jvlink_config)
+    try:
+        text = profit_report_text(data_config, jvlink_config, settings, day.date())
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        typer.echo(f"race-day report-profit failed: {' '.join(str(exc).split())}", err=True)
+        raise typer.Exit(code=1) from exc
+    # A redirected Windows console may not know every character of the notice.
+    encoding = sys.stdout.encoding or "utf-8"
+    typer.echo(text.encode(encoding, errors="replace").decode(encoding))
+
+
+def _send_profit_reports(data_config: Path, jvlink_config: Path) -> None:
+    """Send the due profit notices; a failure never changes the result of the captures."""
+    try:
+        settings = ProfitReportProfile.from_toml(jvlink_config)
+        if settings is None:
+            return
+        # The settlement modules are needed by this step alone.
+        from cli.profit_report import send_due_profit_reports
+
+        send_due_profit_reports(data_config, jvlink_config, settings)
+    except RaceDayRunActive:
+        print("profit report: skipped, another race-day run is active", file=sys.stderr)
+    except Exception:
+        # The next start repeats the step.
+        print("profit report: failed", file=sys.stderr)
+        traceback.print_exc()
+
+
+def _profit_settings(jvlink_config: Path) -> ProfitReportProfile:
+    settings = ProfitReportProfile.from_toml(jvlink_config)
+    if settings is None:
+        raise typer.BadParameter("the JVLink config has no [profit_report] section")
+    return settings
 
 
 def _settings(jvlink_config: Path) -> RaceDayAutomationProfile:

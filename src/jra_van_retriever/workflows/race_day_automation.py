@@ -41,8 +41,9 @@ from jra_van_retriever.workflows.race_day_odds import (
 from jra_van_retriever.workflows.race_day_odds_plan import CapturePlan
 
 _JST = ZoneInfo("Asia/Tokyo")
-_WINDOW_START = clock_time(6, 0)
-_WINDOW_END = clock_time(19, 0)
+# A run does nothing outside this time of day (JST).
+WINDOW_START = clock_time(6, 0)
+WINDOW_END = clock_time(19, 0)
 # Cards retrieved from this time on the previous day are recent enough.
 _RECENT_REFRESH_START = clock_time(17, 0)
 _AGENT_POLL_SECONDS = 5.0
@@ -180,7 +181,7 @@ class RaceDayAutomation:
     def run(self) -> int:
         """Return the exit code: 0 when nothing is left to do, 1 to be started again."""
         now = self._now()
-        if not _WINDOW_START <= now.time() < _WINDOW_END:
+        if not WINDOW_START <= now.time() < WINDOW_END:
             return 0
         with ExitStack() as held:
             try:
