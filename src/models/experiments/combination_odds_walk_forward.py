@@ -61,6 +61,10 @@ class CombinationOddsSettings:
         if set(self.pools) != set(POOLS):
             raise ValueError("settings must cover every pool")
 
+    def first_used_year(self, purchase_year: int, first_available: int) -> int:
+        """Return the first year whose final odds train the models of a purchase year."""
+        return max(first_available, purchase_year - 1 - self.training_years)
+
 
 @dataclass(frozen=True)
 class CombinationOddsRun:
@@ -72,7 +76,7 @@ class CombinationOddsRun:
 
 
 @dataclass(frozen=True)
-class _PredictedTrios:
+class PredictedTrios:
     """Hold one race's trio probabilities and expected payouts for a later blend."""
 
     race: int
@@ -129,14 +133,14 @@ def predict_combination_odds_yearly(
         test_years=range(first_year, last_year + 1),
     )
     cache: dict[int, Mapping[Pool, PoolRows]] = {}
-    trios: list[_PredictedTrios] = []
+    trios: list[PredictedTrios] = []
     tables: list[pa.Table] = []
     delayed_tables: list[pa.Table] = []
     folds: list[dict[str, object]] = []
     for plan in plans:
         started = perf_counter()
         year = plan.test_year
-        first_used = max(int(years[0]), year - 1 - settings.training_years)
+        first_used = settings.first_used_year(year, int(years[0]))
         for needed in range(first_used, year + 1):
             if needed not in cache:
                 cache[needed] = pool_rows(inputs, np.flatnonzero(years == needed))
@@ -144,23 +148,19 @@ def predict_combination_odds_yearly(
             del cache[old]
         usable = np.zeros(len(years), dtype=np.bool_)
         usable[[*plan.train_races, *plan.valid_races]] = True
-        models = {
-            pool: _fit_pool(
-                pool,
-                {used: cache[used][pool] for used in range(first_used, year)},
-                usable,
-                outcomes,
-                settings,
-                year,
-            )
-            for pool in POOLS
-        }
-        blend = _fit_blend(trios, usable, outcomes, years, year - settings.trio_blend_years)
+        models = fit_year_models(
+            {used: cache[used] for used in range(first_used, year)},
+            usable,
+            outcomes,
+            settings,
+            year,
+        )
+        blend = fit_year_blend(trios, usable, outcomes, years, year - settings.trio_blend_years)
         odds = _predicted(models, cache[year])
         tables.append(_table(inputs, year, odds, cache[year]))
         ratio = models["trio"].payout_ratio
         trios.extend(
-            _PredictedTrios(
+            PredictedTrios(
                 race,
                 pool_list(stage_orders(inputs, race), "trio"),
                 ratio.apply(values.astype(np.float64)),
@@ -184,6 +184,35 @@ def predict_combination_odds_yearly(
         pa.concat_tables(delayed_tables).combine_chunks() if delayed_tables else None,
         tuple(folds),
     )
+
+
+def fit_year_models(
+    years: Mapping[int, Mapping[Pool, PoolRows]],
+    usable: BoolArray,
+    outcomes: CombinationOutcomes,
+    settings: CombinationOddsSettings,
+    purchase_year: int,
+) -> dict[Pool, OddsModel]:
+    """Fit every pool of one purchase year.
+
+    Args:
+        years: The rows of consecutive years up to the one before the purchase year.
+        usable: One mark per race of the inputs; the others stay out of every fit.
+        outcomes: The results of the leading races of the inputs.
+        settings: The windows and booster settings.
+        purchase_year: The year to predict; it also seeds the row samples.
+    """
+    return {
+        pool: _fit_pool(
+            pool,
+            {year: rows[pool] for year, rows in years.items()},
+            usable,
+            outcomes,
+            settings,
+            purchase_year,
+        )
+        for pool in POOLS
+    }
 
 
 def _fit_pool(
@@ -225,14 +254,17 @@ def _payouts(outcomes: CombinationOutcomes, pool: Pool, race: int) -> FloatArray
     return np.zeros(len(outcomes.final_odds[pool][race])) if values is None else values
 
 
-def _fit_blend(
-    trios: Sequence[_PredictedTrios],
+def fit_year_blend(
+    trios: Sequence[PredictedTrios],
     usable: BoolArray,
     outcomes: CombinationOutcomes,
     years: np.ndarray,
     first_year: int,
 ) -> dict[str, object] | None:
-    """Fit the trio blend on earlier predictions of races with one winning trio."""
+    """Fit the trio blend on earlier predictions of races with one winning trio.
+
+    Returns the two exponents with the races behind them, or None without a prediction.
+    """
     if not trios:
         return None
     choices: list[TrioChoice] = []
@@ -331,5 +363,8 @@ def _fold(
 __all__ = [
     "CombinationOddsRun",
     "CombinationOddsSettings",
+    "PredictedTrios",
+    "fit_year_blend",
+    "fit_year_models",
     "predict_combination_odds_yearly",
 ]

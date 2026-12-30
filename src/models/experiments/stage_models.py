@@ -44,6 +44,8 @@ WIN_ODDS_COLUMN: Final = "m5_o"
 POSITION_COLUMN: Final = "early_rel"
 GATE_COLUMN: Final = "ug"
 CLOSING_COLUMN: Final = "kal_l3~"
+# What ``winner_context`` adds to the stage columns of a candidate for second place.
+WINNER_CONTEXT_COLUMNS: Final = 9
 _PAIR_CHUNK = 150_000
 
 
@@ -360,6 +362,7 @@ class _WinnerRows:
 
 
 __all__ = [
+    "WINNER_CONTEXT_COLUMNS",
     "PlaceModels",
     "StageTreeSettings",
     "WinnerModel",

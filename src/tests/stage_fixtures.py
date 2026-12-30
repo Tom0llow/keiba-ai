@@ -215,11 +215,17 @@ def _known(prices: Sequence[float]) -> list[float | None]:
 
 
 def write_datamart(
-    path: Path, world: StageWorld, *, quote_cutoff_minutes: int = 5, snapshot_id: str = "one"
+    path: Path,
+    world: StageWorld,
+    *,
+    quote_cutoff_minutes: int = 5,
+    snapshot_id: str = "one",
+    held: Sequence[Mapping[str, str]] = (),
 ) -> tuple[Path, str]:
     """Publish the world as a real as-of datamart and return its manifest SHA-256.
 
-    ``world`` must have every contract column.
+    ``world`` must have every contract column. ``held`` names further races that the
+    datamart leaves out, with their stage and reason.
     """
     path.mkdir(parents=True)
     writer = AsofDatamartWriter(path)
@@ -282,7 +288,7 @@ def write_datamart(
                 ),
                 quinella_table(world, chosen, quote_cutoff_minutes=quote_cutoff_minutes),
                 combination_table(world, chosen),
-                (),
+                tuple(dict(item) for item in held if int(item["race_id"][:4]) == year),
             )
         )
     writer.finish(

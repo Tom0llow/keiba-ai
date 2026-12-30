@@ -6,27 +6,26 @@ and scoring opens the results of the requested years only.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, cast
 
 import typer
 
 from cli.stage_inputs import (
+    combination_odds_settings,
     number_tuple,
     pinned_path,
     print_progress,
+    read_combination_inputs,
+    read_combination_outcomes,
     read_listed_table,
     read_pinned_manifest,
-    read_stage_inputs,
     read_stage_predictions,
     run_command,
 )
 
 if TYPE_CHECKING:
-    from models.dataset.combination_arrays import CombinationOutcomes
-    from models.dataset.stage_arrays import StageInputs
-    from models.experiments.combination_odds import CombinationInputs
     from models.serialization.stage_predictions import StagePredictions
 
 _CONFIG_DIR = Path("configs/combination_odds")
@@ -68,13 +67,8 @@ def _predict(
     from data.saver.write_parquet import write_parquet
     from data.storage.directory_publisher import publish_directory, require_new_output
     from make_datamart.tables.asof import read_asof_labels
-    from models.backends.lightgbm_stages import TreeSettings
-    from models.dataset.combination_arrays import POOLS
-    from models.experiments.combination_odds import FEATURE_COLUMNS, PoolSettings
-    from models.experiments.combination_odds_walk_forward import (
-        CombinationOddsSettings,
-        predict_combination_odds_yearly,
-    )
+    from models.experiments.combination_odds import FEATURE_COLUMNS
+    from models.experiments.combination_odds_walk_forward import predict_combination_odds_yearly
     from models.experiments.provenance import experiment_provenance
     from models.serialization.combination_odds_predictions import (
         DELAYED_FILE,
@@ -90,21 +84,7 @@ def _predict(
     config = load_combination_prediction_config(
         config_dir, config_name=config_name, overrides=overrides
     )
-    pools = {}
-    for pool in POOLS:
-        values = cast(Mapping[str, object], config[pool])
-        trees = TreeSettings(
-            cast(Mapping[str, object], values["lightgbm"]),
-            cast(int, values["num_boost_round"]),
-            cast(int, values["early_stopping_rounds"]),
-        )
-        pools[pool] = PoolSettings(trees, cast(int | None, values["max_rows_per_year"]))
-    settings = CombinationOddsSettings(
-        training_years=cast(int, config["training_years"]),
-        payout_ratio_bands=cast(int, config["payout_ratio_bands"]),
-        trio_blend_years=cast(int, config["trio_blend_years"]),
-        pools=pools,
-    )
+    settings = combination_odds_settings(config)
     # Record the code that runs, before the long read and training.
     provenance = experiment_provenance()
     stage_path, stage_digest = pinned_path(config, "stage_predictions")
@@ -115,7 +95,7 @@ def _predict(
     first_placed = min(cast(int, fold["purchase_year"]) for fold in folds if fold["stages"])
     if last_year < first_placed:
         raise ValueError(f"last_year must be {first_placed}, the first with place models, or later")
-    inputs, identity = _combination_inputs(
+    inputs, identity = read_combination_inputs(
         config,
         stage_manifest,
         "datamart",
@@ -132,12 +112,12 @@ def _predict(
     )
     if label_horses != inputs.stage.horse_ids[: len(label_horses)]:
         raise ValueError("labels do not match the feature rows")
-    outcomes = _outcomes(path, digest, known_years, inputs.stage)
+    outcomes = read_combination_outcomes(path, digest, known_years, inputs.stage)
     delayed, late_identity = None, None
     if config["delayed_datamart_path"] is not None:
         if late_predictions is None:
             raise ValueError("the stage predictions have no older-quote version")
-        delayed, late_identity = _combination_inputs(
+        delayed, late_identity = read_combination_inputs(
             config,
             stage_manifest,
             "delayed_datamart",
@@ -251,7 +231,7 @@ def _evaluate(
     def source(name: str, file: str, stage_side: StagePredictions) -> OddsSource:
         if recorded[name] is None:
             raise ValueError("the combination odds have no older-quote version")
-        inputs, _ = _combination_inputs(
+        inputs, _ = read_combination_inputs(
             config,
             stage_manifest,
             name,
@@ -273,7 +253,7 @@ def _evaluate(
     labels, label_horses = stage_labels_from_table(
         read_asof_labels(path, manifest_sha256=digest, years=years)
     )
-    outcomes = _outcomes(path, digest, years, normal.inputs.stage)
+    outcomes = read_combination_outcomes(path, digest, years, normal.inputs.stage)
     print_progress("read", started, races=len(labels.race_ids))
     scores = evaluate_combination_odds(
         normal, labels, label_horses, outcomes, settings, delayed=delayed
@@ -304,52 +284,4 @@ def _evaluate(
     return (
         f"Evaluated combination odds: years={len(years)} races={scored} "
         f"report_sha256={report_sha256}"
-    )
-
-
-def _combination_inputs(
-    config: Mapping[str, object],
-    stage_manifest: Mapping[str, object],
-    name: str,
-    predictions: StagePredictions,
-    years: tuple[int, int],
-    exponents: Mapping[int, tuple[float, float]],
-    columns: Sequence[str],
-) -> tuple[CombinationInputs, dict[str, object]]:
-    """Join the datamart called ``name`` with the stage predictions made from it."""
-    from make_datamart.tables.asof import read_asof_quinella
-    from models.experiments.combination_odds import CombinationInputs
-    from models.serialization.combination_arrays import quinella_quotes_from_table
-    from models.serialization.stage_predictions import predictions_of_years
-
-    path, digest = pinned_path(config, name)
-    recorded = cast(Mapping[str, Mapping[str, object] | None], stage_manifest["inputs"])[name]
-    if recorded is None or recorded["manifest_sha256"] != digest:
-        raise ValueError(f"the stage predictions were made from another {name}")
-    first, last = years
-    chosen = predictions_of_years(predictions, first, last)
-    cutoff = cast(int, recorded["quote_cutoff_minutes"])
-    stage, identity = read_stage_inputs(
-        path, digest, range(first, last + 1), columns=columns, quote_cutoff_minutes=cutoff
-    )
-    quinella = read_asof_quinella(
-        path,
-        manifest_sha256=digest,
-        years=range(first, last + 1),
-        quote_cutoff_minutes=cutoff,
-    )
-    quotes = quinella_quotes_from_table(quinella, stage.race_ids, stage.sizes)
-    return CombinationInputs(stage, chosen, quotes, exponents), identity
-
-
-def _outcomes(
-    path: Path, manifest_sha256: str, years: Sequence[int], stage: StageInputs
-) -> CombinationOutcomes:
-    """Read the results of the leading races of ``stage`` that belong to ``years``."""
-    from make_datamart.tables.asof import read_asof_combination_results
-    from models.serialization.combination_arrays import combination_outcomes_from_table
-
-    table = read_asof_combination_results(path, manifest_sha256=manifest_sha256, years=years)
-    return combination_outcomes_from_table(
-        table, stage.race_ids[: table.num_rows], stage.sizes[: table.num_rows]
     )

@@ -1,0 +1,14 @@
+# Fit every model of one purchase year and save them with the betting rule values (ADR-068). The
+# model settings come from the pinned predictions, so nothing is tuned here. Pass the inputs
+# with --override.
+datamart_path: ???
+datamart_manifest_sha256: ???
+stage_predictions_path: ???
+stage_predictions_manifest_sha256: ???
+combination_odds_path: ???
+combination_odds_manifest_sha256: ???
+# The values that `model fit-betting-rule` made for the same purchase year from the same inputs.
+rule_values_path: ???
+rule_values_manifest_sha256: ???
+# Results of this year stay closed. The first freeze comes from the values.
+purchase_year: ???

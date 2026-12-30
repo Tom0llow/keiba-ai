@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime
 
 import numpy as np
 
-from models.dataset.combination_arrays import CombinationOutcomes
+from models.dataset.combination_arrays import POOLS, CombinationOutcomes, combination_count
 from models.dataset.stage_arrays import offsets_of_sizes
 from models.experiments.combination_odds import FEATURE_COLUMNS, CombinationInputs
+from models.experiments.odds_source import OddsSource
 from models.probability.conditional_logit import race_log_softmax
 from models.serialization.combination_arrays import (
     combination_outcomes_from_table,
     quinella_quotes_from_table,
+)
+from models.serialization.combination_odds_predictions import (
+    CombinationOddsPredictions,
+    OddsFold,
 )
 from models.serialization.stage_predictions import StagePredictions
 from tests.stage_fixtures import (
@@ -94,6 +100,41 @@ def outcomes_of(world: StageWorld, races: int | None = None) -> CombinationOutco
         world.inputs.race_ids[:count],
         world.inputs.sizes[:count],
     )
+
+
+def predicted_source(
+    world: StageWorld,
+    folds: Mapping[int, OddsFold],
+    *,
+    first_place_year: int = 2014,
+    scale: float = 1.0,
+) -> OddsSource:
+    """Predict the true final odds times a factor that differs by combination.
+
+    The races with eight runners or more have a prediction, as in the real format.
+    """
+    outcomes = outcomes_of(world)
+    large = np.flatnonzero(world.inputs.sizes >= 8).tolist()
+    predictions = CombinationOddsPredictions(
+        race_ids=tuple(world.inputs.race_ids[race] for race in large),
+        years=world.inputs.years[large],
+        horse_numbers=tuple(
+            world.inputs.horse_numbers[world.inputs.offsets[r] : world.inputs.offsets[r + 1]]
+            for r in large
+        ),
+        odds={
+            pool: tuple(
+                (
+                    np.nan_to_num(outcomes.final_odds[pool][race], nan=30.0)
+                    * scale
+                    * np.linspace(0.9, 1.3, combination_count(pool, int(world.inputs.sizes[race])))
+                ).astype(np.float32)
+                for race in large
+            )
+            for pool in POOLS
+        },
+    )
+    return OddsSource(combination_inputs(world, first_place_year), predictions, folds)
 
 
 def usable_times(world: StageWorld, races: int) -> tuple[datetime, ...]:

@@ -215,6 +215,7 @@ class AsofDatamartBuilder:
             "history": {
                 "races": len(races),
                 "entries": len(self._entries),
+                "entries_without_number": self._entries.without_number,
                 "races_created_after_boundary": int(np.count_nonzero(late)),
                 "races_without_result": len(self._unused.without_result)
                 + len(self._unused.jumps_without_result)

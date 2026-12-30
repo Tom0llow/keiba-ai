@@ -46,6 +46,9 @@ def test_application_registers_every_command_once_in_existing_order() -> None:
         "evaluate-stages",
         "predict-combination-odds-yearly",
         "evaluate-combination-odds",
+        "train-stage-models",
+        "fit-betting-rule",
+        "evaluate-betting-rule",
     ]
     assert [command.name for command in datamart_app.registered_commands] == [
         "build",

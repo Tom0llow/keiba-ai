@@ -653,6 +653,21 @@ uv run python src/main.py model evaluate-combination-odds --config-name develop 
 - 開発では必ず`last_year=2020`を付ける。2025年までの予測は、2021〜2024年の結果の一部を含むので、コードを固定した後に1回だけ作る。`confirm`での採点も1回だけとする。
 - 式・設定・保存形式・結果は[組合せの確定オッズの予測](docs/combination-final-odds.md)を参照する。
 
+## 買い方の値を計算し、2026年を確認し、最終学習の成果物を作る
+
+`model fit-betting-rule`は、購入年より前の結果だけから、買い方の規則（ADR-061・ADR-063）の値を計算する。回収率は出さない。
+`model evaluate-betting-rule`は、シード10個の値で、購入年を1回だけ確認する。
+`model train-stage-models`は、1つの購入年の確率・確定オッズのモデルと買い方の値を、1つの成果物に保存する（[ADR-068](docs/decisions/ADR-068-fix-betting-values-before-the-2026-results-and-save-them-with-the-final-models.md)）。運用中のPL・購入案は、これらの出力を読まない。
+
+```powershell
+uv run python src/main.py model fit-betting-rule --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override stage_predictions_path=output/stage-predictions --override stage_predictions_manifest_sha256=<manifestのSHA-256> --override combination_odds_path=output/combination-odds --override combination_odds_manifest_sha256=<manifestのSHA-256> --override purchase_year=<購入年> --output output/rule-values
+uv run python src/main.py model train-stage-models --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override stage_predictions_path=output/stage-predictions --override stage_predictions_manifest_sha256=<manifestのSHA-256> --override combination_odds_path=output/combination-odds --override combination_odds_manifest_sha256=<manifestのSHA-256> --override rule_values_path=output/rule-values --override rule_values_manifest_sha256=<manifestのSHA-256> --override purchase_year=<購入年> --output output/stage-models
+```
+
+- `evaluate-betting-rule`の既定は2026年の確認で、値を記録した後に1回だけ実行する。
+- 購入年が始まる前は、`fit-betting-rule`の`first_freeze_at`に最初のfreezeの時刻を渡す。
+- 値の決め方・保存形式・2026年の結果は[買い方の値と2026年の確認](docs/betting-rule-2026-check.md)を参照する。
+
 ## 当日の未確定レースの参考特徴量を作る
 
 `datamart build-reference-prediction`は、学習用の参考datamartにmanifestのSHA-256で固定し、同じ計算設定・

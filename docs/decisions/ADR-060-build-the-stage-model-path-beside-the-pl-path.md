@@ -89,6 +89,14 @@
 - 読む生の表に、確定オッズの4表（`NL_O2_ODDS_UMAREN`・`NL_O3_ODDS_WIDE`・`NL_O5_ODDS_SANREN`・`NL_O5_OddsSanrenInfo`）と`NL_HR_PAY`を加える。
 - Rollbackの「ほかの成果物はこの形式を読まない」は、ADR-062とADR-064の予測と採点には当てはまらない。運用の経路が読まないことは変わらない。
 
+### Amendment 3: 出馬表の馬番のない行（2026-12-30）
+
+- 2026-12-30に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #142、[ADR-068](ADR-068-fix-betting-values-before-the-2026-results-and-save-them-with-the-final-models.md)。
+- 木曜の出走予定にだけ載った馬の行（馬番`00`）が、確定した出馬表と並んで残ることがある。はじめの実装は、この行も出馬表の1頭として扱い、レース全体を`card_number_missing`で保留にし、
+  頭数も1頭多く数えた。
+- 同じレースに馬番の付いた行があれば、馬番のない行を、基礎列を計算する前に除く。どの馬にも馬番がなければ除かない。除いた件数を、manifestの`history.entries_without_number`に残す。
+- 学習でも当日でも、同じ`decode_entries`が行う。450列の計算、規則の版、`format_version`は変えない。1998〜2025年の中央に該当はなく、値は変わらない。
+
 ---
 
 ## Rationale
@@ -257,3 +265,4 @@ Reason not selected:
 | 2026-12-25 | Accepted | 着順別の経路を並べて作ることと、説明変数の契約を決定 |
 | 2026-12-26 | Accepted | Amendment 1: 古いオッズでの評価のための締切`--quote-cutoff-minutes`とformat_version 2、番号のない1着馬の扱いの修正（#142、#78、[ADR-062](ADR-062-evaluate-the-stage-probability-models-on-yearly-walk-forward-predictions.md)） |
 | 2026-12-29 | Accepted | Amendment 2: 組合せごとの馬連のオッズ・確定オッズ・払戻の2ファイルとformat_version 3（#142、[ADR-064](ADR-064-predict-combination-final-odds-yearly-and-correct-them-by-paid-returns.md)） |
+| 2026-12-30 | Accepted | Amendment 3: 出走予定にだけ載った馬番のない行を、出馬表から除く（#142、[ADR-068](ADR-068-fix-betting-values-before-the-2026-results-and-save-them-with-the-final-models.md)） |

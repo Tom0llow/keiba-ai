@@ -10,7 +10,11 @@ import pytest
 from numpy.typing import NDArray
 
 from models.dataset.race_arrays import RaceArrays
-from models.evaluation.yearly_folds import plan_final_fit, plan_yearly_folds
+from models.evaluation.yearly_folds import (
+    plan_final_fit,
+    plan_upcoming_year,
+    plan_yearly_folds,
+)
 
 
 def test_yearly_folds_purge_labels_at_or_after_the_next_split_freeze() -> None:
@@ -57,6 +61,46 @@ def test_a_plan_needs_only_the_calendar_of_the_races() -> None:
     assert plan_yearly_folds(calendar, train_start_year=2020, test_years=[2023]) == (
         plan_yearly_folds(arrays, train_start_year=2020, test_years=[2023])
     )
+
+
+def test_an_upcoming_year_uses_the_races_of_the_fold_it_becomes() -> None:
+    arrays = _yearly_arrays()
+    (fold,) = plan_yearly_folds(arrays, train_start_year=2020, test_years=[2023])
+    past = arrays.subset([0, 1, 2, 3])
+
+    plan = plan_upcoming_year(
+        past, train_start_year=2020, test_year=2023, first_freeze_at=_utc(2023, 1, 1)
+    )
+
+    assert (plan.train_races, plan.valid_races) == (fold.train_races, fold.valid_races)
+    assert plan.test_races == ()
+    assert plan.audit == fold.audit
+    # A later first freeze lets the last result of the year before in.
+    later = plan_upcoming_year(
+        past, train_start_year=2020, test_year=2023, first_freeze_at=_utc(2023, 1, 2)
+    )
+    assert later.valid_races == (2, 3)
+
+
+def test_an_upcoming_year_must_follow_the_races_and_name_its_time() -> None:
+    arrays = _yearly_arrays()
+    past = arrays.subset([0, 1, 2, 3])
+    with pytest.raises(ValueError, match="must follow every race"):
+        plan_upcoming_year(
+            arrays, train_start_year=2020, test_year=2023, first_freeze_at=_utc(2023, 1, 1)
+        )
+    with pytest.raises(ValueError, match="time zone"):
+        plan_upcoming_year(
+            past, train_start_year=2020, test_year=2023, first_freeze_at=datetime(2023, 1, 1)
+        )
+    with pytest.raises(ValueError, match="at most"):
+        plan_upcoming_year(
+            past, train_start_year=2022, test_year=2023, first_freeze_at=_utc(2023, 1, 1)
+        )
+    with pytest.raises(ValueError, match="valid split"):
+        plan_upcoming_year(
+            past, train_start_year=2020, test_year=2024, first_freeze_at=_utc(2024, 1, 1)
+        )
 
 
 def test_yearly_folds_reject_invalid_years_and_empty_splits() -> None:

@@ -58,6 +58,20 @@ class RawRace:
             ),
         )
 
+    def with_listed_horse(self, horse: str) -> RawRace:
+        """Return the race with the row of a horse that only the earlier entry list names."""
+        listed = {
+            **self.se[0],
+            "Umaban": "00",
+            "Wakuban": "0",
+            "KettoNum": horse,
+            "KakuteiJyuni": "00",
+            "Time": "0000",
+            "Odds": "0000",
+            "HaronTimeL3": "000",
+        }
+        return replace(self, se=(*self.se, listed))
+
 
 @dataclass(frozen=True)
 class RawWorld:
