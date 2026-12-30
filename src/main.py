@@ -21,7 +21,7 @@ from cli.pl_prediction import model_predict_pl_live, model_propose_bets_live
 from cli.pl_training import model_train_pl
 from cli.preprocessor import preprocess_rebuild
 from cli.purchase_ledger import model_record_purchases
-from cli.race_day import race_day_run, race_day_test_notification
+from cli.race_day import race_day_report_profit, race_day_run, race_day_test_notification
 from cli.real_market import model_prepare_real_input
 from cli.reference_datamart import (
     datamart_build_reference,
@@ -82,6 +82,7 @@ datamart_app.command("build-reference-prediction-live")(datamart_build_reference
 datamart_app.command("build-asof")(datamart_build_asof)
 race_day_app.command("run")(race_day_run)
 race_day_app.command("test-notification")(race_day_test_notification)
+race_day_app.command("report-profit")(race_day_report_profit)
 
 if __name__ == "__main__":
     app()

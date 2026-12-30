@@ -90,5 +90,19 @@ def read_state(path: Path) -> dict[str, object] | None:
     return None
 
 
+def state_exists(path: Path) -> bool:
+    """Return whether the state file exists, for callers to which "missing" means something.
+
+    Raises:
+        OSError: If the file exists but cannot be read now. ``read_state`` would treat it as
+            missing and move it aside.
+    """
+    try:
+        path.read_bytes()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _refresh_path(runtime_dir: Path) -> Path:
     return runtime_dir / "race-day" / "refresh.json"

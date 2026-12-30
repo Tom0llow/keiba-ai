@@ -1,6 +1,6 @@
 ---
 name: implement-feature
-description: Implement the code-and-test phase of a new feature or intentional behavior change. Shared by Claude Code and Codex; inside the Claude-led task lifecycle Codex applies it through implement-plan. Do not use for bug-only fixes or read-only review.
+description: Implement the code-and-test phase of a new feature or intentional behavior change. Shared by Claude Code and Codex; inside the task lifecycle the implementer of the round applies it to the plan. Do not use for bug-only fixes or read-only review.
 ---
 
 # Implement Feature
@@ -8,9 +8,8 @@ description: Implement the code-and-test phase of a new feature or intentional b
 Implement the requested feature as the smallest coherent change that satisfies the requirement and preserves repository architecture.
 
 This skill owns the implementation phase, not lifecycle coordination. In the
-Claude-led task lifecycle (`docs/rules/agent-collaboration.md`), Codex applies
-it to an approved plan through `implement-plan`. Standalone use is for
-explicitly local-only work. This skill itself never commits, pushes, opens a
+task lifecycle (`docs/rules/agent-collaboration.md`), the implementer of the
+round applies it to the plan. Standalone use is for explicitly local-only work. This skill itself never commits, pushes, opens a
 pull request, or merges.
 
 ## 1. Read repository instructions

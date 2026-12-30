@@ -1,6 +1,6 @@
 ---
 name: fix-bug
-description: Diagnose and implement the code-and-test fix for incorrect behavior or a regression. Shared by Claude Code and Codex; inside the Claude-led task lifecycle Codex applies it through implement-plan. Do not use for feature additions or read-only review.
+description: Diagnose and implement the code-and-test fix for incorrect behavior or a regression. Shared by Claude Code and Codex; inside the task lifecycle the implementer of the round applies it to the plan. Do not use for feature additions or read-only review.
 ---
 
 # Fix Bug
@@ -8,9 +8,9 @@ description: Diagnose and implement the code-and-test fix for incorrect behavior
 Fix the bug by reproducing it, identifying the root cause, adding regression coverage, and applying the smallest correct change.
 
 This skill owns diagnosis and implementation, not lifecycle coordination. In
-the Claude-led task lifecycle (`docs/rules/agent-collaboration.md`), Codex
-applies it to an approved plan through `implement-plan`. Standalone use is for
-explicitly local-only work. This skill itself never commits, pushes, opens a
+the task lifecycle (`docs/rules/agent-collaboration.md`), the implementer of
+the round applies it to the plan. Standalone use is for explicitly local-only
+work. This skill itself never commits, pushes, opens a
 pull request, or merges.
 
 ## 1. Read repository instructions

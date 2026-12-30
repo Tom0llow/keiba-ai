@@ -188,6 +188,18 @@ webhook_url_file = "~/.keiba-ai/discord-webhook-url"
 `webhook_url_file`は、DiscordのWebhookのURLだけを書いたファイルで、リポジトリの外に置く。4つとも必須である。
 sectionがなければ`race-day`コマンドだけが使えない。
 
+記録した購入の収支の通知は、`[profit_report]`で設定する（[ADR-066](docs/decisions/ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)）。
+
+```toml
+[profit_report]
+purchase_ledger = "../data/purchases/ledger.jsonl"
+webhook_url_file = "~/.keiba-ai/discord-profit-webhook-url"
+```
+
+`purchase_ledger`は購入の台帳、`webhook_url_file`は収支を送るチャンネルのWebhookのURLだけを書いたファイルである。どちらも必須で、
+取得の通知のWebhookは代わりに使わない。値の誤りは収支の通知だけを止める。止めたいときは、見出しから最後の行まで消す
+（見出しだけを消すと、残った行が前のsectionの誤りになり、取得も始まらない）。
+
 DataSpecは`0B31`〜`0B36`の6種ちょうどとする。取得した行は既存のO1/O2 archiveとは別の表へ保存し、
 取得ごとの記録を`ARCHIVE_CAPTURE_LOG`へ残す。
 
@@ -218,6 +230,7 @@ uv run python src/main.py --retrieve --mode=race-day-odds --date 2026-11-15
 uv run python src/main.py --retrieve --mode=race-day-odds --recover
 uv run python src/main.py race-day run
 uv run python src/main.py race-day test-notification
+uv run python src/main.py race-day report-profit --date 2027-01-10
 ```
 
 取得と完全なParquet公開は、workflowごとに分かれている。
@@ -302,10 +315,14 @@ uv run python src/main.py race-day test-notification
 - `race-day run`: 出馬表を更新し、今日（JST）のレースがあれば、`--mode=race-day-odds`と同じ取得を最後の予定まで行う。
   JV-Linkの停止や途中終了の後は、残りの取得から再開する。開始・終了・停止・再開をDiscordへ知らせる。
   開催のない日は、出馬表の更新だけを行う（JV-Linkを使い、raw DBを更新する）。土日に開催がないと判定したときは、それも知らせる。06:00〜19:00の外、開催のない日と判定した後、
-  その日の取得が終わった後は、何もせずに終了コード0で終わる。やり直しが必要なら
+  その日の取得が終わった後は、出馬表の更新も取得もせずに終了コード0で終わる。やり直しが必要なら
   終了コード1で終わる。出力は`<jvlink_runtime_dir>/race-day/logs/run-<YYYYMMDD>.log`へ書く。タスクスケジューラが
   5分ごとに起動する前提で、登録は[当日の運用手順](docs/race-day-operation.md)に記す（ADR-059）。
-- `race-day test-notification`: 設定したWebhookへ、確認用の通知を1件送る。
+  `[profit_report]`があれば、その日の取得が終わった後の起動で、台帳に記録した購入の収支を、その日とその年の合計で送る。
+  最後のレースの発走後に速報の払戻（`0B12`）を取り、払戻と台帳の確認がそろえば1通、18:50までにそろわなければ足りないことを書いて1通送る。
+  その日の収支が後で変われば、更新を送る（ADR-066）。収支の処理の失敗は、終了コードを変えない。
+- `race-day test-notification`: 設定したWebhookへ、確認用の通知を1件送る。`--profit`を付けると、収支のWebhookへ送る。
+- `race-day report-profit --date YYYY-MM-DD`: その開催日の収支の通知の文面を、今の台帳と保存済みの払戻から作って標準出力へ出す。取得も送信もしない。今日より後の日付は受け付けない。
 
 手動の取得モードは、フラグ形式のインターフェースを使う。既存のrawデータからprocessedデータを
 公開するための別の`preprocess`コマンドも、引き続き利用できる。
@@ -411,13 +428,15 @@ uv run pytest
 
 ## 開発workflow
 
-Claude CodeとCodexは、ADR-031（`docs/rules/agent-collaboration.md`）に従って協働する。
-軽微でない変更は、Claude Codeで`/cc-task`を使って実行する。
+Claude CodeとCodexは、ADR-031とADR-067（`docs/rules/agent-collaboration.md`）に従い、着手からPR作成
+までを一続きに行う。軽微でない変更は、Issueの番号か要件をClaude Codeに伝えて始める（`/cc-task`でも
+始められる）。人間が関わるのは、次の1と4だけである。
 
-1. Claude Codeが`.handoff/<task-id>/plan.md`を書き、人間が承認する。
-2. Codexが`.worktrees/<task-id>/`で実装し、Claude Codeが結果を検証して、二系統の独立した
-   レビュー（Claudeのサブエージェント + Codex）を行う。
-3. Claude Codeが`keiba-ai-agent` GitHub AppとしてpushしてPRを作成し、CIに対応する。
+1. Claude CodeがIssueとコードを調べ、大枠の方向性と曖昧な点を一度にまとめて示し、人間が答える。
+2. Claude Codeが`.handoff/<task-id>/plan.md`を書く。Codexが`.worktrees/<task-id>/`で実装し、Claude Codeが
+   結果を検証して、二系統の独立したレビュー（Claudeのサブエージェント + Codex）を行う。利用上限などで
+   Codexが使えないときは、その部分をClaude Codeとサブエージェントが代わる。
+3. Claude Codeがコミットし、`keiba-ai-agent` GitHub AppとしてpushしてPRを作成し、CIに対応する。
 4. 人間がGitHub上でPRをレビュー・承認し、マージする。`main`のrulesetは、最新のpushに対する
    人間の承認を必須とし、Appによるマージを防ぐ。
 

@@ -35,6 +35,10 @@ from jra_van_retriever.workflows.race_day_odds import (
     RaceDayOddsRunResult,
 )
 from jra_van_retriever.workflows.race_day_odds_plan import CapturePlan
+from jra_van_retriever.workflows.race_day_payouts import (
+    ProvisionalPayouts,
+    RaceDayPayoutRetriever,
+)
 from jra_van_retriever.workflows.realtime import RealtimeRetriever
 
 T = TypeVar("T")
@@ -126,7 +130,21 @@ class JraVanRetriever:
         )
         if jvlink.race_day_odds is None:
             self._race_day_odds = None
+            self._race_day_payouts = None
         else:
+            payout_timeout = float(jvlink.race_day_odds.execution_timeout_seconds)
+            self._race_day_payouts = RaceDayPayoutRetriever(
+                lambda database: JVLinkToSQLiteRunner(
+                    jvlink.executable,
+                    database,
+                    timeout_seconds=payout_timeout,
+                    validate_executable=validate_executable,
+                ),
+                builder,
+                paths.raw_db,
+                self._ledger_path,
+                paths.jvlink_runtime_dir,
+            )
             race_day_odds_runner = JVLinkToSQLiteRunner(
                 jvlink.executable,
                 paths.raw_db,
@@ -328,6 +346,12 @@ class JraVanRetriever:
             raise ValueError("[race_day_odds] is required for race-day-odds")
         return self._race_day_odds.pending(race_date)
 
+    def race_day_starts(self, race_date: date) -> dict[str, datetime]:
+        """Return the start of each race of the date by race ID, with announced changes."""
+        if self._race_day_odds is None:
+            raise ValueError("[race_day_odds] is required for race-day-odds")
+        return self._race_day_odds.starts(race_date)
+
     def race_day_capture_is_late(self, plan: CapturePlan, at: datetime) -> bool:
         """Return whether the planned capture can no longer run at this time."""
         if self._race_day_odds is None:
@@ -337,6 +361,21 @@ class JraVanRetriever:
     def race_day_status_counts(self, race_date: date) -> dict[tuple[str, int], dict[str, int]]:
         """Return the date's results by (kind, minutes before the start) and status."""
         return self._archive.capture_status_counts((f"{race_date:%Y}", f"{race_date:%m%d}"))
+
+    def retrieve_race_day_payouts(self, race_date: date) -> int:
+        """Store the date's provisional payouts and return their number (ADR-066).
+
+        Only the holder of ``race_day_run_lock`` may call it. The raw database is unchanged.
+        """
+        if self._race_day_payouts is None:
+            raise ValueError("[race_day_odds] is required for race-day payouts")
+        return self._race_day_payouts.retrieve(race_date)
+
+    def race_day_payouts(self, race_date: date) -> ProvisionalPayouts:
+        """Return the date's stored provisional payouts, empty when there are none."""
+        if self._race_day_payouts is None:
+            raise ValueError("[race_day_odds] is required for race-day payouts")
+        return self._race_day_payouts.read(race_date)
 
     def recover_race_day_odds(self, *, within_race_day_run: bool = False) -> int:
         """Recover interrupted race-day captures without capturing any odds."""

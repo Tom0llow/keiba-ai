@@ -161,6 +161,14 @@ coherent responsibility and have a name that describes that responsibility.
   checked atomic replacement of the ledger file belong to `data/storage/file_replacer.py`.
   Only `model record-purchases` (`cli/purchase_ledger.py`) writes the ledger;
   `model propose-bets-live` only reads it.
+- ADR-066's profit notice calculates receipts from the ledger and the stored payouts every
+  time and never stores them. Decoding a payout row for the eight ledger bet types belongs to
+  `models/serialization/ticket_payouts.py`, one purchase's receipt to
+  `models/betting/settlement.py` and the totals to `models/betting/profit.py`, all without I/O.
+  Provisional payouts (0B12) belong to `jra_van_retriever/workflows/race_day_payouts.py` and
+  never enter the raw database. `cli/profit_report.py` decides when to send, because only `cli`
+  may import both acquisition and settlement; it runs after the day's captures, never changes
+  the exit code of `race-day run`, and sends totals only, to a webhook of its own.
 - Preserve acquisition locks and ledger/quarantine/reset/recovery/publication ordering.
   See ADR-025 and `docs/refactoring-pr21.md` for the complete responsibility mapping.
 - ADR-059's race-day decisions and retries belong to

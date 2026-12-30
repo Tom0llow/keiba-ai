@@ -18,6 +18,7 @@ def test_application_registers_every_command_once_in_existing_order() -> None:
     assert [command.name for command in race_day_app.registered_commands] == [
         "run",
         "test-notification",
+        "report-profit",
     ]
     assert [command.name for command in preprocess_app.registered_commands] == ["rebuild"]
     assert [command.name for command in model_app.registered_commands] == [
