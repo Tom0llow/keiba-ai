@@ -3,7 +3,7 @@
 [ADR-062](decisions/ADR-062-evaluate-the-stage-probability-models-on-yearly-walk-forward-predictions.md)のモデルの定義、保存形式、結果の記録である。
 入力は[着順別モデルの入力](asof-history-features.md)の450列である。運用中のPL・購入案は、このモデルを使わない。
 この予測から馬連・ワイド・3連複の確定オッズを予測し、同時確率を3連複の市場と合成する方法は、[組合せの確定オッズの予測](combination-final-odds.md)に書く。
-1つの購入年の木と係数を保存する成果物は、[買い方の値と2026年の確認](betting-rule-2026-check.md)に書く。
+1つの購入年の木と係数を保存する成果物と、2026年の採点の結果は、[買い方の値と2026年の確認](betting-rule-2026-check.md)に書く。
 
 ## 作り方
 

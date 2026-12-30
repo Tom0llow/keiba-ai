@@ -664,7 +664,7 @@ uv run python src/main.py model fit-betting-rule --override datamart_path=<datam
 uv run python src/main.py model train-stage-models --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override stage_predictions_path=output/stage-predictions --override stage_predictions_manifest_sha256=<manifestのSHA-256> --override combination_odds_path=output/combination-odds --override combination_odds_manifest_sha256=<manifestのSHA-256> --override rule_values_path=output/rule-values --override rule_values_manifest_sha256=<manifestのSHA-256> --override purchase_year=<購入年> --output output/stage-models
 ```
 
-- `evaluate-betting-rule`の既定は2026年の確認で、値を記録した後に1回だけ実行する。
+- `evaluate-betting-rule`の既定は2026年の確認で、2026-12-31に1回だけ実行した（不合格、回収率の平均0.972）。もう実行しない。
 - 購入年が始まる前は、`fit-betting-rule`の`first_freeze_at`に最初のfreezeの時刻を渡す。
 - 値の決め方・保存形式・2026年の結果は[買い方の値と2026年の確認](docs/betting-rule-2026-check.md)を参照する。
 
