@@ -6,8 +6,12 @@ import pytest
 from models.backends.lightgbm_stages import (
     ChoiceRows,
     TreeSettings,
+    booster_features,
+    columns_without_missing_branch,
     fit_choice_booster,
     fit_regression_booster,
+    load_stage_booster,
+    stage_booster_text,
 )
 from models.dataset.stage_arrays import offsets_of_sizes
 
@@ -136,3 +140,43 @@ def test_validation_weights_decide_when_to_stop() -> None:
         )
     ]
     assert stops[0] > stops[1] == 1
+
+
+def _two_columns() -> tuple[np.ndarray, np.ndarray]:
+    """Return a target that needs both columns; only the first one has missing values."""
+    rng = np.random.default_rng(4)
+    features = rng.normal(size=(600, 3)).astype(np.float32)
+    target = np.where(features[:, 0] > 0, 2.0, 0.0) + np.where(features[:, 1] > 0, 1.0, 0.0)
+    features[::7, 0] = np.nan
+    return features, target
+
+
+def test_only_a_column_that_training_never_missed_lacks_a_missing_branch() -> None:
+    features, target = _two_columns()
+    settings = TreeSettings({**STUMP, "num_leaves": 4}, 1, 1)
+    booster = fit_regression_booster(features, target, features, target, settings)
+    # The third column is noise, so no split and no danger rests on it.
+    assert columns_without_missing_branch(booster) == (1,)
+    filled = np.nan_to_num(features)
+    booster = fit_regression_booster(filled, target, filled, target, settings)
+    assert columns_without_missing_branch(booster) == (0, 1)
+    gap = filled[:1].copy()
+    gap[0, 1] = np.nan
+    zero = filled[:1].copy()
+    zero[0, 1] = 0
+    # This is the silent error that the list of columns guards against.
+    np.testing.assert_array_equal(booster.predict(gap), booster.predict(zero))
+
+
+def test_saved_text_holds_the_used_iterations_and_predicts_the_same() -> None:
+    features, target = _two_columns()
+    settings = TreeSettings({**STUMP, "num_leaves": 4, "learning_rate": 0.3}, 30, 2)
+    booster = fit_regression_booster(features, target, features[::-1], target, settings)
+    text = stage_booster_text(booster)
+    loaded = load_stage_booster(text, iterations=booster.iterations, features=3)
+    np.testing.assert_array_equal(loaded.predict(features), booster.predict(features))
+    assert booster_features(booster) == booster_features(loaded) == 3
+    assert text.count("Tree=") == booster.iterations
+    for iterations, columns in ((booster.iterations + 1, 3), (booster.iterations, 4)):
+        with pytest.raises(ValueError, match="differs from its manifest"):
+            load_stage_booster(text, iterations=iterations, features=columns)

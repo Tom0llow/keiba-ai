@@ -23,6 +23,8 @@ _FLOAT_EPSILON = np.finfo(np.float64).eps
 _GROWTH_RESOLUTION_FACTOR = 64.0
 _CASH_BISECTION_STEPS = 200
 _STEP_BOUND_TIE_FACTOR = 8.0
+# Multiplicative updates before each attempt to refine an outcome allocation.
+_OUTCOME_UPDATES = (30, 300, 3_000, 30_000)
 
 
 @dataclass(frozen=True)
@@ -162,6 +164,54 @@ def solve_joint_kelly(
     if refined_weights is not None:
         return refined_weights[1:].copy()
     raise RuntimeError("joint Kelly solver did not converge within max_iterations")
+
+
+def solve_outcome_kelly(probabilities: npt.ArrayLike, payouts: npt.ArrayLike) -> FloatArray:
+    """Return optimal fractions for bets on any finite set of outcomes (ADR-061).
+
+    The conditions are those of ``solve_joint_kelly``; the input is not tied to win and place
+    bets. A few multiplicative updates find the bets that matter and the refinement
+    finishes, because a race with dozens of similar bets needs very many updates.
+
+    Args:
+        probabilities: One positive probability per outcome; they sum to one.
+        payouts: One row per outcome and one column per bet with its gross return.
+
+    Raises:
+        RuntimeError: If no allocation meets the KKT conditions within the limits.
+        ValueError: If the shapes disagree or a value is out of range.
+    """
+    chances = np.asarray(probabilities, dtype=np.float64)
+    returns = np.asarray(payouts, dtype=np.float64)
+    if chances.ndim != 1 or returns.ndim != 2 or len(returns) != len(chances):
+        raise ValueError("payouts need one row per outcome")
+    if not returns.shape[1]:
+        raise ValueError("payouts must include a bet")
+    if not np.all(np.isfinite(chances) & (chances > 0)):
+        raise ValueError("outcome probabilities must be positive")
+    if abs(float(np.sum(chances)) - 1.0) > _KKT_TOLERANCE:
+        raise ValueError("outcome probabilities must sum to one")
+    if not np.all(np.isfinite(returns)) or np.any(returns < 0.0):
+        raise ValueError("payouts must be finite and non-negative")
+    chances = chances / float(np.sum(chances))
+    assets = np.concatenate((np.ones((len(chances), 1)), returns), axis=1)
+    weights = np.full(assets.shape[1], 1.0 / assets.shape[1])
+    done = 0
+    for updates in _OUTCOME_UPDATES:
+        for _ in range(updates - done):
+            gradients = _asset_gradients(chances, assets, weights)
+            weights = _normalise_with_safe_pruning(chances, assets, weights * gradients)
+        done = updates
+        refined = _refine_joint_kelly(
+            chances,
+            assets,
+            weights,
+            tolerance=_KKT_TOLERANCE,
+            max_iterations=_MAX_REFINEMENT_ITERATIONS,
+        )
+        if refined is not None:
+            return refined[1:].copy()
+    raise RuntimeError("outcome Kelly solver did not converge")
 
 
 def check_joint_kelly_kkt(
@@ -619,4 +669,5 @@ __all__ = [
     "outcome_payout_multipliers",
     "outcome_probability",
     "solve_joint_kelly",
+    "solve_outcome_kelly",
 ]

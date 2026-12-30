@@ -20,6 +20,7 @@ from cli.stage_inputs import (
     read_stage_inputs,
     read_stage_predictions,
     run_command,
+    stage_tree_settings,
 )
 
 _CONFIG_DIR = Path("configs/stage_models")
@@ -56,16 +57,14 @@ def _predict(
     output_path: Path, config_dir: Path, config_name: str, overrides: list[str], started: float
 ) -> str:
     # Keep Hydra, NumPy, Arrow and LightGBM out of imports and CLI help.
-    from configuration.stage_models import TREE_NAMES, load_stage_prediction_config
+    from configuration.stage_models import load_stage_prediction_config
     from data.loader.file_hash import file_sha256
     from data.saver.write_json import write_json
     from data.saver.write_parquet import write_parquet
     from data.storage.directory_publisher import publish_directory, require_new_output
     from make_datamart.tables.asof import read_asof_labels
     from make_features.asof_history.contract import FREEZE_OFFSET_MINUTES
-    from models.backends.lightgbm_stages import TreeSettings
     from models.experiments.provenance import experiment_provenance
-    from models.experiments.stage_models import StageTreeSettings
     from models.experiments.stage_walk_forward import WalkForwardSettings, predict_yearly
     from models.serialization.stage_arrays import stage_labels_from_table
     from models.serialization.stage_predictions import (
@@ -81,15 +80,7 @@ def _predict(
         for name in ("winner_train_start_year", "winner_first_year", "stage_first_year")
     }
     last_year = cast(int, config["last_year"])
-    trees = {}
-    for name in TREE_NAMES:
-        tree = cast(Mapping[str, object], config[name])
-        trees[name] = TreeSettings(
-            cast(Mapping[str, object], tree["lightgbm"]),
-            cast(int, tree["num_boost_round"]),
-            cast(int, tree["early_stopping_rounds"]),
-        )
-    settings = WalkForwardSettings(**years, last_year=last_year, trees=StageTreeSettings(**trees))
+    settings = WalkForwardSettings(**years, last_year=last_year, trees=stage_tree_settings(config))
     # Record the code that runs, before the long read and training.
     provenance = experiment_provenance()
     path, digest = pinned_path(config, "datamart")

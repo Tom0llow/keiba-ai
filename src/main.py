@@ -4,6 +4,7 @@ import typer
 
 from cli.asof_datamart import datamart_build_asof
 from cli.betting_backtest import model_backtest_betting, model_fit_betting_estimator
+from cli.betting_rule import model_evaluate_betting_rule, model_fit_betting_rule
 from cli.combination_odds import (
     model_evaluate_combination_odds,
     model_predict_combination_odds_yearly,
@@ -29,6 +30,7 @@ from cli.reference_datamart import (
     datamart_build_reference_prediction_live,
 )
 from cli.reference_input import model_prepare_reference_input
+from cli.stage_artifact import model_train_stage_models
 from cli.stage_models import model_evaluate_stages, model_predict_stages_yearly
 
 
@@ -75,6 +77,9 @@ model_app.command("predict-stages-yearly")(model_predict_stages_yearly)
 model_app.command("evaluate-stages")(model_evaluate_stages)
 model_app.command("predict-combination-odds-yearly")(model_predict_combination_odds_yearly)
 model_app.command("evaluate-combination-odds")(model_evaluate_combination_odds)
+model_app.command("train-stage-models")(model_train_stage_models)
+model_app.command("fit-betting-rule")(model_fit_betting_rule)
+model_app.command("evaluate-betting-rule")(model_evaluate_betting_rule)
 datamart_app.command("build")(datamart_build)
 datamart_app.command("build-reference")(datamart_build_reference)
 datamart_app.command("build-reference-prediction")(datamart_build_reference_prediction)

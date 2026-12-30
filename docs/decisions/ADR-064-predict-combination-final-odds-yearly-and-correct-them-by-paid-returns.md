@@ -208,3 +208,4 @@ Reason not selected: 必要な券種を扱えない。
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-12-29 | Accepted | 組合せの確定オッズの予測の定義、払戻との比の補正、3連複の市場との合成、2021〜2025年を1回だけ採点する手順を決定（人が計画を承認） |
+| 2026-12-30 | Accepted | 決定は変えない。[ADR-068](ADR-068-fix-betting-values-before-the-2026-results-and-save-them-with-the-final-models.md)が、決定9で後のPRに残した成果物と確認を定め、5分前の馬連のオッズが欠けたレースを、確認から除く理由の1つに固定した（#142） |

@@ -379,6 +379,7 @@ def test_the_manifest_counts_results_created_after_their_boundary(
     assert features.manifest["history"] == {
         "races": len(used),
         "entries": sum(len(race.se) for race in used),
+        "entries_without_number": 0,
         "races_created_after_boundary": 2,
         "races_without_result": 1,
         "races_cancelled": 1,
@@ -409,6 +410,24 @@ def test_target_races_that_cannot_be_used_are_held_and_not_lost(
     assert isinstance(history, dict)
     # The waiting flat and jump races, and the two final races without a winner.
     assert history["races_without_result"] == 4
+
+
+def test_a_horse_on_the_entry_list_only_changes_nothing(world: RawWorld, tmp_path: Path) -> None:
+    target = world.race(TARGET_DAY)
+    past = world.race(date(2005, 2, 12))
+    running = {row["KettoNum"] for race in (target, past) for row in race.se}
+    absent = next(str(row["KettoNum"]) for row in world.um if row["KettoNum"] not in running)
+    plain = _read(world, tmp_path / "plain")
+    listed = _read(
+        world.replacing(target.with_listed_horse(absent), past.with_listed_horse(absent)),
+        tmp_path / "listed",
+    )
+    assert listed.held == plain.held == ()
+    assert listed.rows.equals(plain.rows)
+    assert listed.races.equals(plain.races)
+    history = listed.manifest["history"]
+    assert isinstance(history, dict)
+    assert history["entries_without_number"] == 2
 
 
 def test_a_race_whose_winner_had_no_quote_is_held(world: RawWorld, tmp_path: Path) -> None:

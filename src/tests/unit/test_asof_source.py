@@ -87,6 +87,18 @@ def test_horses_without_a_permanent_number_are_left_out() -> None:
     assert entries.number.tolist() == [1, 4, 5]
 
 
+def test_a_listed_horse_leaves_once_its_race_has_a_numbered_card() -> None:
+    card = _race().with_listed_horse("2001010009")
+    # Nobody has a number yet: every horse stays, so that the freeze step can hold the race.
+    listed = _race(number=2)
+    listed = RawRace(listed.ra, tuple({**row, "Umaban": "00"} for row in listed.se))
+    _, entries, _ = decoded(_world(card, listed))
+    assert entries.number.tolist() == [1, 2, 3, 4, 5, 0, 0, 0, 0, 0]
+    assert entries.race.tolist() == [0] * 5 + [1] * 5
+    assert entries.without_number == 1
+    assert decoded(_world(_race()))[1].without_number == 0
+
+
 def test_a_card_day_keeps_unfinished_cards_without_their_results() -> None:
     races, entries, _ = decoded(
         _world(

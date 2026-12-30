@@ -55,6 +55,24 @@ _EVALUATE_KEYS = {
 }
 
 
+_FINAL_INPUTS = ("datamart", "stage_predictions", "combination_odds", "rule_values")
+_FINAL_KEYS = {
+    *(f"{name}_{part}" for name in _FINAL_INPUTS for part in ("path", "manifest_sha256")),
+    "purchase_year",
+}
+
+
+def load_final_training_config(
+    config_dir: Path, *, config_name: str = "final", overrides: Sequence[str] = ()
+) -> dict[str, object]:
+    """Return the resolved settings of the final training: its pinned inputs and the year."""
+    values = _compose(config_dir, config_name, overrides, _FINAL_KEYS)
+    for name in _FINAL_INPUTS:
+        require_pinned_path(values, name)
+    require_year(values["purchase_year"], "purchase_year")
+    return values
+
+
 def load_stage_prediction_config(
     config_dir: Path, *, config_name: str = "predict", overrides: Sequence[str] = ()
 ) -> dict[str, object]:

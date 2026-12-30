@@ -174,6 +174,8 @@ class EntryTable:
     identifiers, and every missing parent shares one code. ``jockey`` and
     ``card_jockey`` share one coding. ``has_winner`` alone has one value per race: some
     row of its card finished first, even one that is left out of this table.
+    ``without_number`` counts the rows left out because only the earlier entry list, and not
+    the final card, names the horse.
     """
 
     race: IntArray
@@ -204,6 +206,7 @@ class EntryTable:
     final_odds: FloatArray
     last3f: FloatArray
     has_winner: BoolArray
+    without_number: int
 
     def __len__(self) -> int:
         return len(self.race)
@@ -434,13 +437,22 @@ def decode_entries(table: pa.Table, pedigree: pa.Table, races: RaceTable) -> Ent
     A row without a permanent horse number is left out. If that horse is on sale, the
     freeze step then holds the race, because its number is not on the card. If it won, the
     race still counts as decided, so that the starts of the other horses are not lost.
+
+    The entry list comes two days before the card and gives no horse numbers. A horse that
+    is on the list only keeps its row next to the numbered card, so a row without a number
+    is left out once its race has a numbered one. A race without any number keeps its rows,
+    and the freeze step holds it.
     """
     identity = race_identities(table)
     position = _index_in(pa.array(identity), races.race_id)
     first_places = position[(position >= 0) & (_number(table, "KakuteiJyuni") == 1)]
     number = _number(table, "Umaban")
     named = ~np.isin(_text(table, "KettoNum"), ("", _UNREGISTERED_HORSE))
-    order = np.flatnonzero((position >= 0) & named)
+    of_race, numbered = position >= 0, number >= 1
+    has_card = np.bincount(position[of_race & numbered], minlength=len(races)) > 0
+    listed_only = np.zeros(len(position), dtype=np.bool_)
+    listed_only[of_race] = ~numbered[of_race] & has_card[position[of_race]]
+    order = np.flatnonzero(of_race & named & ~listed_only)
     order = order[np.lexsort((number[order], position[order]))]
     table, race, number = table.take(pa.array(order)), position[order], number[order]
     final = races.final[race]
@@ -502,6 +514,7 @@ def decode_entries(table: pa.Table, pedigree: pa.Table, races: RaceTable) -> Ent
             np.where((last3f > LAST_3F_RANGE[0]) & (last3f < LAST_3F_RANGE[1]), last3f, np.nan)
         ),
         has_winner=np.bincount(first_places, minlength=len(races)) > 0,
+        without_number=int(np.count_nonzero(listed_only)),
     )
 
 

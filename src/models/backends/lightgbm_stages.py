@@ -13,7 +13,11 @@ from typing import Protocol, cast
 
 import numpy as np
 
-from models.backends.lightgbm import load_lightgbm, validate_pl_parameters
+from models.backends.lightgbm import (
+    load_lightgbm,
+    split_missing_types,
+    validate_pl_parameters,
+)
 from models.dataset.stage_arrays import BoolArray, Float32Array, FloatArray, IntArray
 from models.probability.conditional_logit import race_softmax
 
@@ -30,6 +34,22 @@ class NativeStageBooster(Protocol):
 
     def predict(self, data: object, *, num_iteration: int | None = None) -> object:
         """Return raw scores without the training offset."""
+
+
+class SavedStageBooster(NativeStageBooster, Protocol):
+    """Describe the further native operations that saving and loading need."""
+
+    def model_to_string(self, num_iteration: int | None = None) -> str:
+        """Return the LightGBM text of the leading iterations."""
+
+    def num_feature(self) -> int:
+        """Return the number of columns the trees read."""
+
+    def current_iteration(self) -> int:
+        """Return the number of iterations the booster holds."""
+
+    def dump_model(self, num_iteration: int | None = None) -> object:
+        """Return the trees as nested dictionaries."""
 
 
 @dataclass(frozen=True)
@@ -77,6 +97,44 @@ class StageBooster:
         if scores.shape != (len(features),) or not np.all(np.isfinite(scores)):
             raise ValueError("LightGBM returned invalid stage scores")
         return scores
+
+
+def stage_booster_text(booster: StageBooster) -> str:
+    """Return the used iterations as LightGBM text, which holds trees but no loss."""
+    native = cast(SavedStageBooster, booster.native)
+    return native.model_to_string(num_iteration=booster.iterations)
+
+
+def booster_features(booster: StageBooster) -> int:
+    """Return the number of columns a trained booster reads."""
+    return cast(SavedStageBooster, booster.native).num_feature()
+
+
+def columns_without_missing_branch(booster: StageBooster) -> tuple[int, ...]:
+    """Return the columns on which some used split has no branch for a missing value.
+
+    LightGBM decides this when it bins a column that has no missing value in training. A
+    missing value then goes the way of zero, without an error (ADR-038).
+    """
+    native = cast(SavedStageBooster, booster.native)
+    kinds = split_missing_types(
+        native.dump_model(num_iteration=booster.iterations), native.num_feature()
+    )
+    return tuple(column for column, found in enumerate(kinds) if found - {"NaN"})
+
+
+def load_stage_booster(text: str, *, iterations: int, features: int) -> StageBooster:
+    """Read a booster back from verified text.
+
+    Raises:
+        ValueError: If the text holds another number of iterations or columns.
+    """
+    module = load_lightgbm()
+    constructor = cast(Callable[..., object], module.__dict__["Booster"])
+    native = cast(SavedStageBooster, constructor(model_str=text))
+    if native.current_iteration() != iterations or native.num_feature() != features:
+        raise ValueError("a stage booster differs from its manifest")
+    return StageBooster(native, iterations)
 
 
 def fit_choice_booster(
@@ -160,6 +218,10 @@ __all__ = [
     "NativeStageBooster",
     "StageBooster",
     "TreeSettings",
+    "booster_features",
+    "columns_without_missing_branch",
     "fit_choice_booster",
     "fit_regression_booster",
+    "load_stage_booster",
+    "stage_booster_text",
 ]

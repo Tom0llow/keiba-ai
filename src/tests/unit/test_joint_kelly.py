@@ -14,6 +14,7 @@ from models.betting.joint_kelly import (
     outcome_payout_multipliers,
     outcome_probability,
     solve_joint_kelly,
+    solve_outcome_kelly,
 )
 
 
@@ -739,3 +740,57 @@ def _log_growth(
     if np.any(wealth[positive] <= 0.0):
         return float("-inf")
     return float(np.sum(distribution.trifecta[positive] * np.log(wealth[positive])))
+
+
+def test_grouped_outcomes_give_the_allocation_of_the_complete_distribution() -> None:
+    distribution = _distribution((0.45, 0.35, 0.2))
+    payouts = outcome_payout_multipliers(
+        distribution,
+        horse_numbers=("01", "02", "03"),
+        top_ns=(1, 1, 2),
+        payout_multipliers=(2.6, 3.1, 1.9),
+    )
+    complete = solve_joint_kelly(distribution, payouts)
+    possible = distribution.trifecta > 0
+    rows, group = np.unique(payouts[possible], axis=0, return_inverse=True)
+    chances = np.bincount(group.reshape(-1), distribution.trifecta[possible])
+
+    fractions = solve_outcome_kelly(chances, rows)
+
+    np.testing.assert_allclose(fractions, complete, atol=1e-8)
+    check_joint_kelly_kkt(distribution, payouts, fractions)
+
+
+def test_outcome_allocation_handles_dozens_of_overlapping_bets() -> None:
+    rng = np.random.default_rng(3)
+    chances = rng.dirichlet(np.full(400, 0.3)) + 1e-9
+    chances /= chances.sum()
+    pays = rng.random((400, 60)) < 0.08
+    returns = pays * (1.4 / np.maximum(chances @ pays, 1e-3))
+
+    fractions = solve_outcome_kelly(chances, returns)
+
+    wealth = 1 - fractions.sum() + returns @ fractions
+    gradients = (chances / wealth) @ returns
+    assert fractions.min() >= 0
+    assert 0 < fractions.sum() < 1
+    assert (chances / wealth).sum() == pytest.approx(1, abs=1e-8)
+    np.testing.assert_allclose(gradients[fractions > 0], 1, atol=2e-9)
+    assert gradients[fractions == 0].max(initial=0) <= 1 + 2e-9
+
+
+@pytest.mark.parametrize(
+    ("chances", "returns", "message"),
+    [
+        ([0.5, 0.5], [[1.0]], "one row per outcome"),
+        ([0.5, 0.5], np.zeros((2, 0)), "include a bet"),
+        ([1.0, 0.0], [[1.0], [2.0]], "must be positive"),
+        ([0.5, 0.4], [[1.0], [2.0]], "sum to one"),
+        ([0.5, 0.5], [[1.0], [-2.0]], "non-negative"),
+    ],
+)
+def test_outcome_allocation_rejects_invalid_inputs(
+    chances: list[float], returns: list[list[float]], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        solve_outcome_kelly(chances, returns)

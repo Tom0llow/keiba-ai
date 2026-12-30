@@ -1,0 +1,25 @@
+# Check 2026 once against the criterion of ADR-061, decision 3, after the values of every seed
+# are recorded (ADR-068). Do not change a value here after the results are known.
+purchase_year: 2026
+# Drawn once on 2026-12-25 and never drawn again.
+seeds:
+  - 17908901
+  - 373582925
+  - 567569706
+  - 932584940
+  - 1704657298
+  - 1862293544
+  - 1905057832
+  - 1958142783
+  - 2020295918
+  - 2049668095
+# One {values_path, values_manifest_sha256} per seed, in the order of the seeds.
+runs: ???
+# The mean of the recovery rates, and the rates of at least eight seeds, must reach one.
+minimum_recovery: 1.0
+minimum_passing_seeds: 8
+# Intervals are reported only.
+bootstrap:
+  resamples: 2000
+  seed: 0
+  confidence: 0.95

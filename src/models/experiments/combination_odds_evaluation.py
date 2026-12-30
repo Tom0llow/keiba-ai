@@ -7,7 +7,7 @@ ratio covers every winning combination, not chosen bets, so it is no return on s
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Final, cast
@@ -28,7 +28,6 @@ from models.dataset.combination_arrays import (
 )
 from models.dataset.stage_arrays import (
     EXCLUSIONS,
-    MINIMUM_STAGE_RUNNERS,
     BoolArray,
     FloatArray,
     IntArray,
@@ -60,14 +59,16 @@ from models.experiments.combination_odds import (
     row_weights,
     stage_orders,
 )
-from models.serialization.combination_odds_predictions import (
-    CombinationOddsPredictions,
-    OddsFold,
+from models.experiments.odds_source import (
+    WIN_ODDS_COLUMN,
+    OddsSource,
+    expected_payouts,
+    expected_trio_payouts,
+    predicted_places,
 )
 
 FORMAT: Final = "combination_odds_evaluation"
 FORMAT_VERSION: Final = 1
-WIN_ODDS_COLUMN: Final = "m5_o"
 METHODS: Final[Mapping[str, str]] = {
     "baseline": "win and quinella: the freeze-time odds; wide and trio: the payback rate over "
     "the probability that the freeze-time win market implies",
@@ -101,18 +102,6 @@ class OddsEvaluationSettings:
     odds_bands: tuple[float, ...]
     win_probability_bands: tuple[float, ...]
     ticket_probability_bands: tuple[float, ...]
-
-
-@dataclass(frozen=True)
-class OddsSource:
-    """Hold one version of the freeze-time odds with everything predicted from it.
-
-    ``inputs`` covers exactly the scored years and has the freeze-time win odds as a column.
-    """
-
-    inputs: CombinationInputs
-    predictions: CombinationOddsPredictions
-    folds: Mapping[int, OddsFold]
 
 
 @dataclass(frozen=True)
@@ -222,7 +211,7 @@ def evaluate_combination_odds(
     Raises:
         ValueError: If a side covers other races, runners or years.
     """
-    places = _check_source(source, settings.score_years)
+    places = predicted_places(source, settings.score_years)
     stage = source.inputs.stage
     if (
         labels.race_ids != stage.race_ids
@@ -253,30 +242,11 @@ def evaluate_combination_odds(
     }
 
 
-def _check_source(source: OddsSource, score_years: Sequence[int]) -> dict[int, int]:
-    """Return the position in the odds predictions of every race that has one."""
-    stage, predictions = source.inputs.stage, source.predictions
-    if set(stage.years.tolist()) != set(score_years) or set(score_years) - set(source.folds):
-        raise ValueError("the predictions do not cover exactly the scored years")
-    position = {name: index for index, name in enumerate(predictions.race_ids)}
-    places: dict[int, int] = {}
-    for race in np.flatnonzero(stage.sizes >= MINIMUM_STAGE_RUNNERS).tolist():
-        index = position.get(stage.race_ids[race])
-        if index is None or not np.array_equal(
-            predictions.horse_numbers[index], stage.horse_numbers[source.inputs.rows(race)]
-        ):
-            raise ValueError("the predicted odds do not match the runners of the stage predictions")
-        places[race] = index
-    if not places:
-        raise ValueError("the scored years have no race with eight runners or more")
-    return places
-
-
 def _race_prices(source: OddsSource, race: int, index: int) -> dict[PaidPool, _Prices]:
     """Return the odds of every method for one race."""
     inputs = source.inputs
     rows = inputs.rows(race)
-    fold = source.folds[int(inputs.stage.years[race])]
+    expected = expected_payouts(source, race, index)
     quoted = inputs.stage.column(WIN_ODDS_COLUMN)[rows]
     predicted = inputs.predictions.final_win_odds[rows]
     result: dict[PaidPool, _Prices] = {
@@ -285,21 +255,20 @@ def _race_prices(source: OddsSource, race: int, index: int) -> dict[PaidPool, _P
             {
                 "baseline": quoted,
                 "predicted": predicted,
-                "expected": np.minimum(quoted, predicted),
+                "expected": expected["win"],
             },
         )
     }
     market = market_orders(inputs, race)
     for pool in POOLS:
-        raw = source.predictions.odds[pool][index].astype(np.float64)
         result[pool] = _Prices(
             row_weights(base_prices(pool, market, inputs.quinella.odds[race])),
             {
                 "baseline": inputs.quinella.odds[race]
                 if pool == "quinella"
                 else PAYBACK[pool] / pool_list(market, pool),
-                "predicted": raw,
-                "expected": fold.payout_ratios[pool].apply(raw),
+                "predicted": source.predictions.odds[pool][index].astype(np.float64),
+                "expected": expected[pool],
             },
         )
     return result
@@ -312,12 +281,6 @@ def _final_odds(
         "win": labels.final_win_odds[inputs.rows(race)],
         **{pool: outcomes.final_odds[pool][race] for pool in POOLS},
     }
-
-
-def _expected_trios(source: OddsSource, race: int, index: int) -> FloatArray:
-    fold = source.folds[int(source.inputs.stage.years[race])]
-    raw = source.predictions.odds["trio"][index].astype(np.float64)
-    return fold.payout_ratios["trio"].apply(raw)
 
 
 def _joint_report(
@@ -347,7 +310,7 @@ def _joint_report(
         placed = placed_positions(finish)
         orders = {
             BLENDED: blended_orders(
-                source.inputs, race, _expected_trios(source, race, places[race]), blend
+                source.inputs, race, expected_trio_payouts(source, race, places[race]), blend
             ),
             STAGE: stage_orders(source.inputs, race),
         }
@@ -375,7 +338,7 @@ def _delayed_report(
     settings: OddsEvaluationSettings,
 ) -> dict[str, object]:
     """Compare the same combinations priced from the normal and from the older publication."""
-    late_places = _check_source(delayed, settings.score_years)
+    late_places = predicted_places(delayed, settings.score_years)
     late_race = {delayed.inputs.stage.race_ids[race]: race for race in late_places}
     versions = ("normal", "delayed")
     errors = {name: {pool: _Errors() for pool in PAID_POOLS} for name in versions}
@@ -429,7 +392,7 @@ def _delayed_report(
             ("delayed", delayed, late, late_places[late], tuple(late_index.tolist())),
         ):
             orders = blended_orders(
-                side.inputs, position, _expected_trios(side, position, place), blend
+                side.inputs, position, expected_trio_payouts(side, position, place), blend
             )
             losses[name].add(
                 year, {BLENDED: top3_losses(orders, cast(tuple[int, int, int], result))}

@@ -134,6 +134,17 @@ coherent responsibility and have a name that describes that responsibility.
   score of year `Y - 1`: while developing, pass `last_year=2020`, and never print, log or
   review the ratios of a later purchase year before the code is fixed. The pinned readers that
   both stage CLIs use belong to `cli/stage_inputs.py`.
+- ADR-068's buying rules live in `models/betting/race_rule.py` and the modules it uses: one
+  procedure for ADR-061 and ADR-063, which differ in their values only, and the same functions
+  for the yearly check and the race day. What an ADR fixed about a rule is a constant of that
+  code, never a setting; the seeds and the criterion of the 2026 check stand in
+  `configs/betting_rule/confirm.yaml`, and a test pins them. A ticket's position follows the payout lists (`race_tickets.py`).
+  `model fit-betting-rule` never opens the purchase year and never calculates a recovery rate;
+  `model evaluate-betting-rule` opens it only after all seeds are proven to belong together, and
+  its shipped profile, the 2026 check, runs once. The artifact of one purchase year belongs to
+  `models/artifacts/stage_model.py`; its fit (`models/experiments/stage_final_fit.py`) must keep
+  calling the functions of the yearly runs, so that both give the same models. The columns
+  that an input must not miss come from the trees, not from the data. No file holds a loss.
 - Dataset types, schema, validation, availability and construction have distinct owners.
   Model artifacts belong to `artifacts/native_model.py`, native LightGBM to `backends/`.
   The ADR-038 final PL model artifact belongs to `artifacts/pl_model.py`; like

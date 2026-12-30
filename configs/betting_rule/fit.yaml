@@ -1,0 +1,17 @@
+# Fit the values of both betting rules for one purchase year (ADR-061, ADR-063, ADR-068). The
+# rules themselves are constants of the code. Pass the inputs with --override.
+datamart_path: ???
+datamart_manifest_sha256: ???
+stage_predictions_path: ???
+stage_predictions_manifest_sha256: ???
+combination_odds_path: ???
+combination_odds_manifest_sha256: ???
+# Results of this year stay closed.
+purchase_year: ???
+# Leave null when the predictions reach the purchase year: its first freeze then comes from the
+# datamart. Before the year starts, pass its first freeze as an ISO 8601 time with an offset.
+first_freeze_at: null
+# Fixed by ADR-061: value curves use the results from 2015 on, the money scale and the race
+# floor the five years before the purchase year.
+first_fit_year: 2015
+scale_years: 5

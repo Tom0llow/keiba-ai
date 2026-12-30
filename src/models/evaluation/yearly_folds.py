@@ -111,52 +111,81 @@ def plan_yearly_folds(
         if train_start_year > test_year - 2:
             raise ValueError("train_start_year must be at most test_year - 2")
 
-        train_indices = _race_indices_between(arrays.years, train_start_year, test_year - 2)
-        valid_indices = _race_indices_for_year(arrays.years, test_year - 1)
         test_indices = _race_indices_for_year(arrays.years, test_year)
-        _require_nonempty_split(train_indices, "train")
-        _require_nonempty_split(valid_indices, "valid")
         _require_nonempty_split(test_indices, "test")
-
-        valid_first_freeze_at = min(arrays.freeze_at[index] for index in valid_indices)
         test_first_freeze_at = min(arrays.freeze_at[index] for index in test_indices)
-        retained_train = tuple(
-            index
-            for index in train_indices
-            if arrays.label_usable_after[index] < valid_first_freeze_at
-        )
-        retained_valid = tuple(
-            index
-            for index in valid_indices
-            if arrays.label_usable_after[index] < test_first_freeze_at
-        )
-        _require_nonempty_split(retained_train, "train after label purge")
-        _require_nonempty_split(retained_valid, "valid after label purge")
-
-        train_max_label_usable_after = max(arrays.label_usable_after[i] for i in retained_train)
-        valid_max_label_usable_after = max(arrays.label_usable_after[i] for i in retained_valid)
-        if train_max_label_usable_after >= valid_first_freeze_at:
-            raise ValueError("train labels cross the valid freeze boundary")
-        if max(train_max_label_usable_after, valid_max_label_usable_after) >= test_first_freeze_at:
-            raise ValueError("train or valid labels cross the test freeze boundary")
-
         plans.append(
-            YearlyFoldPlan(
-                test_year=test_year,
-                train_races=retained_train,
-                valid_races=retained_valid,
-                test_races=test_indices,
-                audit=LabelUseAudit(
-                    valid_first_freeze_at=valid_first_freeze_at,
-                    test_first_freeze_at=test_first_freeze_at,
-                    train_max_label_usable_after=train_max_label_usable_after,
-                    valid_max_label_usable_after=valid_max_label_usable_after,
-                    purged_train_races=len(train_indices) - len(retained_train),
-                    purged_valid_races=len(valid_indices) - len(retained_valid),
-                ),
-            )
+            _plan_year(arrays, train_start_year, test_year, test_indices, test_first_freeze_at)
         )
     return tuple(plans)
+
+
+def plan_upcoming_year(
+    arrays: RaceCalendar, *, train_start_year: int, test_year: int, first_freeze_at: datetime
+) -> YearlyFoldPlan:
+    """Plan a year whose races are not in the arrays yet, with the rules of a yearly fold.
+
+    ``first_freeze_at`` stands in for the first freeze of the missing races, so a final fit
+    before the year starts uses the same races as the fold would (ADR-068).
+
+    Raises:
+        ValueError: If the arrays already hold races of the year or later, the time has no
+            time zone, or a split fails the rules of ``plan_yearly_folds``.
+    """
+    _validate_year(train_start_year, "train_start_year")
+    _validate_year(test_year, "test_year")
+    if first_freeze_at.utcoffset() is None:
+        raise ValueError("first_freeze_at must have a time zone")
+    if train_start_year > test_year - 2:
+        raise ValueError("train_start_year must be at most test_year - 2")
+    if int(arrays.years.max()) >= test_year:
+        raise ValueError("an upcoming year must follow every race of the arrays")
+    return _plan_year(arrays, train_start_year, test_year, (), first_freeze_at)
+
+
+def _plan_year(
+    arrays: RaceCalendar,
+    train_start_year: int,
+    test_year: int,
+    test_indices: tuple[int, ...],
+    test_first_freeze_at: datetime,
+) -> YearlyFoldPlan:
+    """Purge and audit the train and valid races of one test year."""
+    train_indices = _race_indices_between(arrays.years, train_start_year, test_year - 2)
+    valid_indices = _race_indices_for_year(arrays.years, test_year - 1)
+    _require_nonempty_split(train_indices, "train")
+    _require_nonempty_split(valid_indices, "valid")
+
+    valid_first_freeze_at = min(arrays.freeze_at[index] for index in valid_indices)
+    retained_train = tuple(
+        index for index in train_indices if arrays.label_usable_after[index] < valid_first_freeze_at
+    )
+    retained_valid = tuple(
+        index for index in valid_indices if arrays.label_usable_after[index] < test_first_freeze_at
+    )
+    _require_nonempty_split(retained_train, "train after label purge")
+    _require_nonempty_split(retained_valid, "valid after label purge")
+
+    train_max_label_usable_after = max(arrays.label_usable_after[i] for i in retained_train)
+    valid_max_label_usable_after = max(arrays.label_usable_after[i] for i in retained_valid)
+    if train_max_label_usable_after >= valid_first_freeze_at:
+        raise ValueError("train labels cross the valid freeze boundary")
+    if max(train_max_label_usable_after, valid_max_label_usable_after) >= test_first_freeze_at:
+        raise ValueError("train or valid labels cross the test freeze boundary")
+    return YearlyFoldPlan(
+        test_year=test_year,
+        train_races=retained_train,
+        valid_races=retained_valid,
+        test_races=test_indices,
+        audit=LabelUseAudit(
+            valid_first_freeze_at=valid_first_freeze_at,
+            test_first_freeze_at=test_first_freeze_at,
+            train_max_label_usable_after=train_max_label_usable_after,
+            valid_max_label_usable_after=valid_max_label_usable_after,
+            purged_train_races=len(train_indices) - len(retained_train),
+            purged_valid_races=len(valid_indices) - len(retained_valid),
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -280,5 +309,6 @@ __all__ = [
     "YearlyFold",
     "YearlyFoldPlan",
     "plan_final_fit",
+    "plan_upcoming_year",
     "plan_yearly_folds",
 ]

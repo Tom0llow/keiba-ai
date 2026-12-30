@@ -39,6 +39,7 @@ from tests.combination_fixtures import (
     combination_inputs,
     exponents_of,
     outcomes_of,
+    predicted_source,
     subset,
     with_older_quotes,
 )
@@ -78,29 +79,7 @@ def _expected(year: int, pool: Pool, raw: Any) -> Any:
 
 
 def _source(world: StageWorld, scale: float = 1.0) -> OddsSource:
-    """Predict the true final odds times a factor that differs by combination."""
-    outcomes = outcomes_of(world)
-    large = np.flatnonzero(world.inputs.sizes >= 8).tolist()
-    predictions = CombinationOddsPredictions(
-        race_ids=tuple(world.inputs.race_ids[race] for race in large),
-        years=world.inputs.years[large],
-        horse_numbers=tuple(
-            world.inputs.horse_numbers[world.inputs.offsets[r] : world.inputs.offsets[r + 1]]
-            for r in large
-        ),
-        odds={
-            pool: tuple(
-                (
-                    np.nan_to_num(outcomes.final_odds[pool][race], nan=30.0)
-                    * scale
-                    * np.linspace(0.9, 1.3, combination_count(pool, int(world.inputs.sizes[race])))
-                ).astype(np.float32)
-                for race in large
-            )
-            for pool in POOLS
-        },
-    )
-    return OddsSource(combination_inputs(world, 2014), predictions, FOLDS)
+    return predicted_source(world, FOLDS, scale=scale)
 
 
 def _evaluate(

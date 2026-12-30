@@ -384,7 +384,7 @@ ADR-039の`model predict-pl-live`が、保存したモデルで当日の重賞�
 | evaluation/probability_metrics.py | レース単位の確率指標、市場完全レースの$q_i$、確率帯・オッズ帯の校正表（馬の等重み）、レース単位の対応ありbootstrap。 |
 | dataset/race_arrays.py / serialization/race_arrays.py | numpyの`RaceArrays`の不変条件と部分集合、datamartの`pa.Table`からの列単位の変換。 |
 | serialization/race_subsets.py | 固定snapshotの`NL_RA_RACE`のGradeCD・TrackCDから評価部分集合のrace_id集合を作る純粋な分類。 |
-| evaluation/yearly_folds.py | train〜Y−2・valid Y−1・test Yのfold、次のsplitの最初のfreeze以後に結果が使えるレースの除外と監査。ADR-038の`plan_final_fit`はtestのない最終学習の分割（train〜V−1・valid V）と、モデルのラベルの利用境界を作る。 |
+| evaluation/yearly_folds.py | train〜Y−2・valid Y−1・test Yのfold、次のsplitの最初のfreeze以後に結果が使えるレースの除外と監査。ADR-038の`plan_final_fit`はtestのない最終学習の分割（train〜V−1・valid V）と、モデルのラベルの利用境界を作る。ADR-068の`plan_upcoming_year`は、レースがまだない年を、渡した最初のfreezeでfoldと同じに分ける。 |
 | backends/lightgbm.py | `fit_native_pl_booster`: callable objectiveとvalidのfeval・early stoppingによる`lightgbm.train`。`score_mode`が`shared`なら1出力、ADR-056の`first_stage_offset`・`first_third_stage_offsets`なら共通のスコアと段の追加スコアの2・3出力（`num_class`）で学習し、`PLBoosterFit`は方式に合う予測のメソッドだけを受け付ける。予約parameters（評価と最終学習で共通。`use_missing`・`zero_as_missing`・`num_class`・`num_classes`を含む）と`gbdt`以外を拒否する。`load_pl_booster`: hashを確かめたnativeのテキストから、列名を照合してPLのboosterを読む。`split_missing_types`: boosterのdumpから、列ごとの分岐の欠損の扱いを返す。 |
 | experiments/pl_evaluation.py | variant×foldの学習・温度推定（variantの`temperature_mode`で単一か段ごと、ADR-055。`score_mode`で1頭1スコアか段の追加スコア、ADR-056）・testの確率と指標、市場（連勝式はHarville展開）との比較、report・予測表の組立。I/Oなし。 |
 | experiments/pl_comparison.py | 保存済みPL予測のvariant間の正規化、score・temperature（段ごとの温度の3列があればそれ、ADR-052 Amendment 1。段の追加スコアの2列とreportの`score_mode`があれば`StageScores`、Amendment 2）からの確率再計算、全testレース・`jra_flat_graded_stakes_v1`のpooled・test年ごとの9指標の対応ありbootstrap比較、`pl_residual_segments_v1`の区分別残差と`pl_variant_comparison` report本文の組立。I/Oなし。 |
@@ -396,21 +396,21 @@ ADR-039の`model predict-pl-live`が、保存したモデルで当日の重賞�
 testの着順は採点だけに使い、学習・early stopping・温度推定・確率の生成には使わない。
 
 ADR-062の着順別の確率モデルは、ADR-060の入力から1着・2着・3着を順に予測し、1つの同時確率にまとめる。PLの経路とは独立で、運用の成果物と
-当日の常駐CLIはこの出力を読まない。学習した木は保存しない。式・設定・結果は[着順別の確率モデル](docs/stage-probability-models.md)に置く。
+当日の常駐CLIはこの出力を読まない。年ごとの学習の木は保存せず、1つの購入年の木はADR-068の成果物が持つ。式・設定・結果は[着順別の確率モデル](docs/stage-probability-models.md)に置く。
 
 | 所有者 | 責務 |
 | --- | --- |
 | dataset/stage_arrays.py / serialization/stage_arrays.py | 入力（特徴量float32・識別・freeze）とラベル（着順・確定オッズ・使えない理由）を分けた配列、予測の配列、datamartの表からの変換と`(race_id, horse_number)`への並べ替え。 |
 | probability/conditional_logit.py | レース内のsoftmax、選ばれた馬の損失、1〜3列の条件付きロジットのNewton法（解が1つに決まらなければ失敗）。numpyだけ、I/Oなし。 |
 | probability/ordered_top3.py | 勝率・2着のスコア・3着のスコアから、1〜3着の同時確率と全券種の確率（`OrderProbabilities`）、勝率・2着以内・3着以内。1頭1つの強さからの展開と、完成した同時確率からの変換も持つ。numpyだけ、I/Oなし。 |
-| backends/lightgbm_stages.py | 出発点のスコアとレース内softmaxの損失による学習、確定オッズの回帰（行の重みは省略できる）。使う側へ渡すのは木と本数で、早期停止の損失は公開しない（LightGBMの木の内部には残る）。 |
+| backends/lightgbm_stages.py | 出発点のスコアとレース内softmaxの損失による学習、確定オッズの回帰（行の重みは省略できる）。使う側へ渡すのは木と本数で、早期停止の損失は公開しない（LightGBMの木の内部には残る）。使う本数だけのテキストへの保存と読込、欠損の枝のない分岐がある列の一覧も持つ（ADR-068）。 |
 | experiments/stage_models.py | 1つの購入年の、1着・単勝の確定オッズ・勝率の合成・2着・3着の当てはめと予測。予測の関数は結果を受け取らない。 |
 | experiments/stage_walk_forward.py | 購入年ごとの学習と、学習に使っていない予測の組立て。ラベルの境界は`plan_yearly_folds`を使う。I/Oなし。 |
 | serialization/stage_predictions.py | 形式`stage_yearly_predictions`のschemaとmanifest、読込の検査。着順と損失の列はない。I/Oなし。 |
 | evaluation/stage_metrics.py / experiments/stage_evaluation.py | 1着・2着・3着・馬連・3連複の損失、確率の帯ごとの校正、比較の相手との差の区間、10分前のオッズとの比較、`stage_probability_evaluation`の内容の組立て。損失・差の区間・帯の集計は`stage_metrics.py`が持ち、ADR-064の採点も使う。I/Oなし。 |
 
 ADR-064の組合せの確定オッズの予測は、上の確率の予測と、freezeの馬連のオッズから、馬連・ワイド・3連複の全組合せの確定オッズを年ごとに予測する。前年の的中の払戻との比で補正し、
-予測した3連複の市場を同時確率と合成する。運用の成果物と当日の常駐CLIは、この出力を読まない。学習した木は保存しない。
+予測した3連複の市場を同時確率と合成する。運用の成果物と当日の常駐CLIは、この出力を読まない。年ごとの学習の木は保存しない。
 式・設定・結果は[組合せの確定オッズの予測](docs/combination-final-odds.md)に置く。
 
 | 所有者 | 責務 |
@@ -421,7 +421,22 @@ ADR-064の組合せの確定オッズの予測は、上の確率の予測と、f
 | experiments/combination_odds.py | 基準の割合、券種ごとの特徴量と行の並び、1つの購入年の回帰の当てはめと予測、市場・着順別のモデル・合成の後の同時確率。予測の関数は結果を受け取らない。 |
 | experiments/combination_odds_walk_forward.py | 購入年ごとの学習、学習に使っていない予測、合成の当てはめ。ラベルの境界は`plan_yearly_folds`を使う。I/Oなし。 |
 | serialization/combination_odds_predictions.py | 形式`combination_odds_yearly_predictions`のschemaとmanifest、読込の検査。I/Oなし。 |
+| experiments/odds_source.py | 保存した予測から、1レースの全買い目の合成の後の確率と、的中したときの払戻の予測`Ô`を作る。採点と、ADR-068の買い方が共用する。結果を受け取らない。 |
 | experiments/combination_odds_evaluation.py | 4券種のオッズの誤差、的中した組合せの払戻との比、合成の前と後の損失と校正、10分前のオッズとの比較、`combination_odds_evaluation`の内容の組立て。I/Oなし。 |
+
+ADR-068の買い方の規則は、上の2つの予測から、ADR-061とADR-063の規則で、レースごとの買い目と金額を決める。値の計算、2026年の確認、最終学習の成果物を持つ。
+運用の成果物と当日の常駐CLIは、これらの出力を読まない。定義・形式・結果は[買い方の値と2026年の確認](docs/betting-rule-2026-check.md)に置く。
+
+| 所有者 | 責務 |
+| --- | --- |
+| betting/race_tickets.py / betting/ticket_returns.py | 1レースの全買い目の並び（払戻のlistと同じ）、馬の役割、買い目の側、払戻が同じ順序のまとめ、確定の払戻と返還による精算。numpyだけ、I/Oなし。 |
+| betting/value_correction.py | 期待値の補正`S = exp(a + b·log R)`の当てはめと適用。 |
+| betting/race_rule.py | ADRが固定した値、2つの規則に共通の手順（候補、同時ケリーによる配分、丸め、1レースと暦年の上限、見送りの理由）。値の計算と確認が使う。当日の予測を作るときも、この関数を使う。 |
+| betting/rule_scale.py / betting/fitted_rules.py | 過去の配分からの金額の倍率`c`とレースの強さの下限`θ`、当てはめた値の型。払戻を受け取らない。 |
+| experiments/betting_rule_fit.py | 購入年より前の結果だけからの、2つの規則の値の計算。使える時点の境界を持つ。回収率は計算しない。 |
+| experiments/betting_rule_evaluation.py / evaluation/rule_metrics.py | シードごとの合否の計算、2つの規則の購入の再現と成績、シードの間のばらつき。 |
+| experiments/stage_final_fit.py / artifacts/stage_model.py | 保存済みの予測を履歴にした、1つの購入年の7つの木と係数の当てはめと、その成果物`stage_model_artifact`の書込み・検査付きの読込。成果物の読み書きは`pl_model.py`と同じく自分で行う。 |
+| serialization/betting_rule.py | 形式`betting_rule_values`と`betting_rule_evaluation`、固定値の一致の検査、10個のシードの定義の比較に使う設定の取出し。I/Oなし。 |
 
 ADR-042の確定オッズの補正の評価経路は、固定snapshotの中間発表（O1・O2）と確定の払戻（`NL_HR_PAY`）から、freezeの時点の
 単勝・複勝・馬連のオッズに対する、的中したときの確定オッズを券種ごとの帯の倍率で予測し、年単位の拡大型foldで評価する。
@@ -451,7 +466,7 @@ ADR-043の購入方策のバックテストは、ADR-035のPLの評価の予測�
 | evaluation/betting_metrics.py | 暦年と全test年の購入額・受取額・回収率・収支・的中率・最大ドローダウン・最大連敗・レースごとの累積収支、購入レースを単位とするbootstrapの回収率の区間、券種別の集計。 |
 | serialization/betting_inputs.py | PLの予測の検査（候補用の投影は`finish_position`を読まない、確率の範囲・順序・レース内の和）、ADR-044の合成の当てはめ用の投影と年ごとのレース・除外の数への整形、`card_entrants`による馬番の対応、ADR-042と同じ規則のfreezeのO1の単勝・`place_mid`・`OddsLow`・`OddsHigh`の気配。 |
 | betting/methods.py | ADR-044の4方法の名前と順序、ADR-044決定4の方法の選択（比較の年、定額の回収率の整数での比較、同点・0円・使えない方法の規則）。標準ライブラリだけ、I/Oなし。 |
-| betting/joint_kelly.py | ADR-053の1レースの同時ケリーの割合、現金を含む資産の期待対数資産、`RaceOutcomeDistribution`の入力検査とKKTの検査、確率の正規化、Coverの乗法更新と資産ごとの安全な低重みの除外、未収束時の除外しない有効集合Newton精密化（単体上の縮約座標、実際の進捗、KKT残差の低下、または勾配が1未満の資産だけを外す移動を確認する歩幅探索、移転方向）、`1 − Σ f`の丸めの範囲で現金を探すKKT検査。I/Oなし。NumPyだけを使う。 |
+| betting/joint_kelly.py | ADR-053の1レースの同時ケリーの割合、現金を含む資産の期待対数資産、`RaceOutcomeDistribution`の入力検査とKKTの検査、確率の正規化、Coverの乗法更新と資産ごとの安全な低重みの除外、未収束時の除外しない有効集合Newton精密化（単体上の縮約座標、実際の進捗、KKT残差の低下、または勾配が1未満の資産だけを外す移動を確認する歩幅探索、移転方向）、`1 − Σ f`の丸めの範囲で現金を探すKKT検査。ADR-068の`solve_outcome_kelly`は、券種によらない結果の表を受け取り、少ない乗法更新と精密化を繰り返して同じ条件で解く。I/Oなし。NumPyだけを使う。 |
 | experiments/betting_backtest.py | test年ごとに、その年より前のデータだけで複勝の補正（`place_mid`と幅の帯ごと）とPLと市場の合成を当てはめ（当てはめ・確率・候補は公開名の関数で、ADR-045の成果物と購入案が共有する）、4方法の候補・定額の評価・方策の適用と精算、前の年の重賞の定額の回収率による方法の選択、予測・出走表・O1の馬の集合と単勝オッズの一致の検査（違反は保留）、`joint`で最終勝率からPLの3着までの分布を作り候補確率と周辺確率の一貫性を検査、件数、`report.json`（version 2）の内容と`bets.parquet`・`races.parquet`のschema。I/Oなし。 |
 
 datamartの保留の理由は、make_datamart/tables/reference.pyの`read_reference_datamart_target_holds`が、manifestと`held_races.json`の
@@ -510,7 +525,9 @@ ADR-066の収支の通知は、`race-day run`がその日の取得の処理を�
 その日とその年の合計だけを、取得の通知とは別のWebhookへ送る。送った値を`race-day/profit.json`に置き、変わったときだけ更新を送る。
 失敗しても`race-day run`の終了コードは変えない。`[profit_report]`は`ProfitReportProfile.from_toml`だけが読み、`JVLinkConfig`は読まない。`race-day report-profit`は、同じ文面を標準出力へ出すだけである。
 ADR-062の`model predict-stages-yearly`と`model evaluate-stages`はcli/stage_models.pyが、configuration/stage_models.pyで合成した`configs/stage_models/`の設定を読む。前者は、SHA-256で固定したdatamartの特徴量と、最後の購入年より前のラベルだけを読み、`predictions.parquet`（と、古いオッズの版の`delayed_predictions.parquet`）・`manifest.json`を公開する。後者は、予測とdatamartをSHA-256で照合し、`score_years`のラベルだけを開いて`report.json`を公開する。どちらも損失を標準出力・進捗に出さない。出力・進捗・終了コードの規則は`build-reference`と同じである。importとhelpは、設定・計算のモジュールとLightGBMを読まない。
-ADR-064の`model predict-combination-odds-yearly`と`model evaluate-combination-odds`はcli/combination_odds.pyが、configuration/combination_odds.pyで合成した`configs/combination_odds/`の設定を読む。前者は、確率の予測と、それを作ったdatamartをSHA-256で照合し、最後の購入年より前の結果だけを読んで、`predictions.parquet`（と`delayed_predictions.parquet`）・`manifest.json`を公開する。後者は`score_years`の結果だけを開いて`report.json`を公開する。どちらも、誤差・払戻との比・合成の係数を標準出力・進捗に出さない。固定した読込・進捗・終了コードの処理はcli/stage_inputs.pyが持ち、cli/stage_models.pyと共用する。
+ADR-064の`model predict-combination-odds-yearly`と`model evaluate-combination-odds`はcli/combination_odds.pyが、configuration/combination_odds.pyで合成した`configs/combination_odds/`の設定を読む。前者は、確率の予測と、それを作ったdatamartをSHA-256で照合し、最後の購入年より前の結果だけを読んで、`predictions.parquet`（と`delayed_predictions.parquet`）・`manifest.json`を公開する。後者は`score_years`の結果だけを開いて`report.json`を公開する。どちらも、誤差・払戻との比・合成の係数を標準出力・進捗に出さない。固定した読込・進捗・終了コードの処理はcli/stage_inputs.pyが持ち、着順別の経路の4つのCLIが共用する。
+ADR-068の`model fit-betting-rule`と`model evaluate-betting-rule`はcli/betting_rule.pyが、configuration/betting_rule.pyで合成した`configs/betting_rule/`の設定を読む。前者は購入年より前の結果だけを読み、`manifest.json`を公開する。回収率は計算しない。後者は、渡されたすべてのシードの値・予測・datamartがつながり、定義が同じであることを確かめた後に、購入年の結果を開き、`report.json`・`bets.parquet`・`tickets.parquet`を公開する。
+`model train-stage-models`はcli/stage_artifact.pyが、`configs/stage_models/final.yaml`で固定した入力から1つの購入年のモデルを学習し、書いた成果物を読み直して予測が一致することを確かめてから公開する。購入年の結果は開かず、損失を出さない。
 `model evaluate-pl`はcli/pl_evaluation.pyが、configuration/pl_evaluation.pyで合成した`configs/pl_evaluation/`の
 設定と`processed_root`を読み、datamart manifestの`snapshot_id`で固定snapshotの`NL_RA_RACE`を期間・venue限定で
 読み、表hashを照合する。設定・fold年・variantを検査した後、make_datamart/tables/reference.pyの

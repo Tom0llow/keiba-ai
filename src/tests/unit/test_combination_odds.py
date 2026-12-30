@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 
 from models.backends.lightgbm_stages import StageBooster, TreeSettings
-from models.dataset.combination_arrays import QuinellaQuotes
+from models.dataset.combination_arrays import POOLS, Pool, QuinellaQuotes
 from models.experiments import combination_odds
 from models.experiments.combination_odds import (
+    FEATURE_COLUMNS,
     PAYBACK,
     CombinationInputs,
     OddsModel,
@@ -21,6 +22,7 @@ from models.experiments.combination_odds import (
     fit_odds_model,
     market_orders,
     pool_rows,
+    pool_stage_columns,
     predict_odds,
     row_weights,
     stage_orders,
@@ -139,6 +141,21 @@ def test_horses_with_equal_shares_rank_by_their_number() -> None:
         for a, b in combinations(range(8), 2)
     ]
     assert part.positions.tolist() == expected
+
+
+@pytest.mark.parametrize("pool", POOLS)
+def test_every_feature_names_the_stage_column_it_comes_from(pool: Pool) -> None:
+    names = pool_stage_columns(pool)
+    before = pool_rows(INPUTS, [0])[pool].features
+    assert before.shape[1] == len(names)
+    for column in FEATURE_COLUMNS:
+        features = INPUTS.stage.features.copy()
+        features[:, INPUTS.stage.feature_names.index(column)] += 1000
+        changed = replace(INPUTS, stage=replace(INPUTS.stage, features=features))
+        after = pool_rows(changed, [0])[pool].features
+        same = (after == before) | (np.isnan(after) & np.isnan(before))
+        moved = np.flatnonzero(~same.all(axis=0)).tolist()
+        assert moved == [place for place, name in enumerate(names) if name == column]
 
 
 def test_small_fields_have_quinella_rows_only() -> None:

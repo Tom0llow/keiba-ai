@@ -10,6 +10,7 @@ import numpy as np
 import pyarrow as pa
 
 from models.dataset.stage_arrays import (
+    BoolArray,
     Float32Array,
     IntArray,
     StageInputs,
@@ -50,6 +51,31 @@ def stage_inputs_from_tables(
 
 def stage_labels_from_table(labels: pa.Table) -> tuple[StageLabels, tuple[str, ...]]:
     """Return the results of a validated label table, and the horse of every row."""
+    race_ids, starts, offsets, chosen = _label_order(labels)
+    usable = cast(list[datetime], labels["label_usable_after"].take(pa.array(starts)).to_pylist())
+    finish = labels["finish_position"].fill_null(0).to_numpy()[chosen].astype(np.int64)
+    result = StageLabels.from_results(
+        race_ids,
+        offsets,
+        tuple(usable),
+        finish,
+        labels["final_win_odds"].to_numpy(zero_copy_only=False)[chosen].astype(np.float64),
+    )
+    horses = cast(list[str], labels["horse_id"].take(pa.array(chosen)).to_pylist())
+    return result, tuple(horses)
+
+
+def starters_from_table(labels: pa.Table) -> BoolArray:
+    """Mark the runners that started, in the row order of ``stage_labels_from_table``.
+
+    A ticket on a horse that did not start is refunded (ADR-064).
+    """
+    _, _, _, chosen = _label_order(labels)
+    return np.asarray(labels["started"].to_numpy(zero_copy_only=False)[chosen], dtype=np.bool_)
+
+
+def _label_order(labels: pa.Table) -> tuple[tuple[str, ...], IntArray, IntArray, IntArray]:
+    """Return the races by identifier with their first source rows, offsets and all rows."""
     identities = np.asarray(labels["race_id"].to_pylist(), dtype=np.str_)
     starts = np.flatnonzero(np.concatenate(([True], identities[1:] != identities[:-1])))
     race_ids = identities[starts].tolist()
@@ -57,18 +83,12 @@ def stage_labels_from_table(labels: pa.Table) -> tuple[StageLabels, tuple[str, .
         raise ValueError("label rows must be contiguous by race")
     offsets = np.append(starts, len(identities)).astype(np.int64)
     order = np.argsort(np.asarray(race_ids, dtype=np.str_), kind="stable")
-    chosen = rows_of_races(offsets, order)
-    usable = cast(list[datetime], labels["label_usable_after"].take(pa.array(starts)).to_pylist())
-    finish = labels["finish_position"].fill_null(0).to_numpy()[chosen].astype(np.int64)
-    result = StageLabels.from_results(
+    return (
         tuple(race_ids[race] for race in order.tolist()),
+        starts[order],
         offsets_of_sizes(np.diff(offsets)[order]),
-        tuple(usable[race] for race in order.tolist()),
-        finish,
-        labels["final_win_odds"].to_numpy(zero_copy_only=False)[chosen].astype(np.float64),
+        rows_of_races(offsets, order),
     )
-    horses = cast(list[str], labels["horse_id"].take(pa.array(chosen)).to_pylist())
-    return result, tuple(horses)
 
 
 def _race_order(races: pa.Table) -> tuple[list[str], IntArray, IntArray]:
@@ -87,4 +107,4 @@ def _ordered_rows(
     return rows_of_races(offsets_of_sizes(sizes), order)
 
 
-__all__ = ["stage_inputs_from_tables", "stage_labels_from_table"]
+__all__ = ["stage_inputs_from_tables", "stage_labels_from_table", "starters_from_table"]

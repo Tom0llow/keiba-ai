@@ -206,6 +206,17 @@ def row_weights(base: FloatArray | Float32Array) -> np.ndarray:
     return np.asarray(np.exp(np.clip(base, _LOWEST_BASE, 0) / 2))
 
 
+def pool_stage_columns(pool: Pool) -> tuple[str | None, ...]:
+    """Return the stage column behind each feature of ``pool_rows``, or None.
+
+    The prices, the shares that other models predict and the number of runners come from
+    elsewhere.
+    """
+    prices, horses = (4, 3) if pool == "trio" else (3, 2)
+    of_horse = (None, None, None, *HORSE_COLUMNS)
+    return ((None,) * prices + of_horse * horses) + (None, *RACE_COLUMNS)
+
+
 def pool_rows(inputs: CombinationInputs, races: Sequence[int] | IntArray) -> dict[Pool, PoolRows]:
     """Build the feature rows of every pool for the given races.
 
@@ -358,6 +369,7 @@ __all__ = [
     "market_orders",
     "pool_list",
     "pool_rows",
+    "pool_stage_columns",
     "predict_odds",
     "quinella_log_shares",
     "row_weights",
