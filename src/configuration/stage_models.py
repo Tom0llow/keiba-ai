@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Mapping, Sequence
-from itertools import pairwise
+from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
-from configuration.value_checks import require_integer, require_numbers, require_year
+from configuration.value_checks import (
+    require_bootstrap,
+    require_consecutive_years,
+    require_integer,
+    require_pinned_path,
+    require_probability_bands,
+    require_year,
+)
 
 TREE_NAMES = ("winner", "final_win_odds", "second", "third")
 _YEARS = ("winner_train_start_year", "winner_first_year", "stage_first_year", "last_year")
@@ -25,7 +30,7 @@ _PREDICT_KEYS = {
     *TREE_NAMES,
 }
 _TREE_KEYS = {"lightgbm", "num_boost_round", "early_stopping_rounds"}
-_REGRESSION_PARAMETERS = {
+REGRESSION_PARAMETERS = {
     "learning_rate",
     "num_leaves",
     "min_data_in_leaf",
@@ -37,7 +42,7 @@ _REGRESSION_PARAMETERS = {
     "deterministic",
     "force_col_wise",
 }
-_CHOICE_PARAMETERS = _REGRESSION_PARAMETERS | {"lambda_l2"}
+_CHOICE_PARAMETERS = REGRESSION_PARAMETERS | {"lambda_l2"}
 _EVALUATE_KEYS = {
     "predictions_path",
     "predictions_manifest_sha256",
@@ -48,7 +53,6 @@ _EVALUATE_KEYS = {
     "win_probability_bands",
     "ticket_probability_bands",
 }
-_BOOTSTRAP_KEYS = {"resamples", "seed", "confidence"}
 
 
 def load_stage_prediction_config(
@@ -60,10 +64,10 @@ def load_stage_prediction_config(
     a misspelled one. Year relations are checked by the models that use them.
     """
     values = _compose(config_dir, config_name, overrides, _PREDICT_KEYS)
-    _require_pinned_path(values, "datamart_path", "datamart_manifest_sha256")
+    require_pinned_path(values, "datamart")
     delayed = ("delayed_datamart_path", "delayed_datamart_manifest_sha256")
     if any(values[name] is not None for name in delayed):
-        _require_pinned_path(values, *delayed)
+        require_pinned_path(values, "delayed_datamart")
     require_integer(values["delayed_quote_cutoff_minutes"], "delayed_quote_cutoff_minutes")
     for name in _YEARS:
         require_year(values[name], name)
@@ -72,7 +76,7 @@ def load_stage_prediction_config(
         if not isinstance(tree, dict) or set(tree) != _TREE_KEYS:
             raise ValueError(f"{name} must contain lightgbm and the two boosting lengths")
         parameters = tree["lightgbm"]
-        expected = _REGRESSION_PARAMETERS if name == "final_win_odds" else _CHOICE_PARAMETERS
+        expected = REGRESSION_PARAMETERS if name == "final_win_odds" else _CHOICE_PARAMETERS
         if not isinstance(parameters, dict) or set(parameters) != expected:
             raise ValueError(f"{name}.lightgbm must name exactly {', '.join(sorted(expected))}")
         for key in ("num_boost_round", "early_stopping_rounds"):
@@ -86,31 +90,12 @@ def load_stage_evaluation_config(
 ) -> dict[str, object]:
     """Return the resolved evaluation config with exact keys, valid types and ordered bands."""
     values = _compose(config_dir, config_name, overrides, _EVALUATE_KEYS)
-    _require_pinned_path(values, "predictions_path", "predictions_manifest_sha256")
-    _require_pinned_path(values, "datamart_path", "datamart_manifest_sha256")
-    years = values["score_years"]
-    if not isinstance(years, list) or not years:
-        raise ValueError("score_years must be a nonempty list")
-    for year in years:
-        require_year(year, "score_years")
-    if any(right != left + 1 for left, right in pairwise(years)):
-        raise ValueError("score_years must be consecutive")
-    bootstrap = values["bootstrap"]
-    if not isinstance(bootstrap, dict) or set(bootstrap) != _BOOTSTRAP_KEYS:
-        raise ValueError("bootstrap must contain resamples, seed and confidence")
-    if require_integer(bootstrap["resamples"], "bootstrap.resamples") < 1:
-        raise ValueError("bootstrap.resamples must be a positive integer")
-    if require_integer(bootstrap["seed"], "bootstrap.seed") < 0:
-        raise ValueError("bootstrap.seed must be a non-negative integer")
-    (confidence,) = require_numbers([bootstrap["confidence"]], "bootstrap.confidence")
-    if not 0.0 < confidence < 1.0:
-        raise ValueError("bootstrap.confidence must be between zero and one")
+    require_pinned_path(values, "predictions")
+    require_pinned_path(values, "datamart")
+    require_consecutive_years(values["score_years"], "score_years")
+    require_bootstrap(values["bootstrap"])
     for name in ("win_probability_bands", "ticket_probability_bands"):
-        bands = require_numbers(values[name], name)
-        if len(bands) < 2 or bands[0] != 0.0 or bands[-1] != 1.0:
-            raise ValueError(f"{name} must start at zero and end at one")
-        if any(left >= right for left, right in pairwise(bands)):
-            raise ValueError(f"{name} must be strictly increasing")
+        require_probability_bands(values[name], name)
     return values
 
 
@@ -123,11 +108,3 @@ def _compose(
     if not isinstance(raw, dict) or set(raw) != keys:
         raise ValueError("stage model config has missing or unsupported keys")
     return cast(dict[str, object], raw)
-
-
-def _require_pinned_path(values: Mapping[str, object], path: str, digest: str) -> None:
-    if not isinstance(values[path], str) or not values[path]:
-        raise ValueError(f"{path} must be a nonempty string")
-    sha256 = values[digest]
-    if not isinstance(sha256, str) or re.fullmatch(r"[0-9a-f]{64}", sha256) is None:
-        raise ValueError(f"{digest} must be a lowercase SHA-256 hex digest")

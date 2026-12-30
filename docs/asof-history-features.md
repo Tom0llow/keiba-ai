@@ -17,8 +17,8 @@ uv run python src/main.py datamart build-asof `
 - `--quote-cutoff-minutes`（既定5）は、発走のその分数前より新しい発表を、なかったものとして扱う。当日に古いオッズしか届かない場合（#78）の評価だけに使い、
   学習と当日の入力には使わない（ADR-060 Amendment 1）。
 - 進捗はstderr、公開後の要約1行（manifestのSHA-256を含む）はstdoutへ出す。失敗は終了コード1、Ctrl+Cは130で、どちらも何も公開しない。
-- 読むのは`NL_RA_RACE`・`NL_SE_RACE_UMA`・`NL_UM_UMA`・`NL_HC_HANRO`・`NL_WC_WOOD`・`ARCHIVE_O1_ODDS_TANFUKUWAKU`・
-  `ARCHIVE_O2_ODDS_UMAREN`である。
+- 450列のために読むのは`NL_RA_RACE`・`NL_SE_RACE_UMA`・`NL_UM_UMA`・`NL_HC_HANRO`・`NL_WC_WOOD`・`ARCHIVE_O1_ODDS_TANFUKUWAKU`・
+  `ARCHIVE_O2_ODDS_UMAREN`である。組合せの結果のために、`NL_O2_ODDS_UMAREN`・`NL_O3_ODDS_WIDE`・`NL_O5_ODDS_SANREN`・`NL_O5_OddsSanrenInfo`・`NL_HR_PAY`も読む。
 
 ## 時点の規則
 
@@ -111,24 +111,49 @@ manifestの`history`に残す。1着馬がいないレースは、全馬の負�
   - `mv_*`・`pmv_*`・`qmv_*`は、その時点からの割合の変化。`p_vs_w`・`q_vs_w`は、複勝・馬連と単勝の割合の差。
   - `m5_lead`は、使った発表が発走の何分前のものかを表す。
 
-## 保存形式（`asof_history_datamart`、format_version 2）
+## 保存形式（`asof_history_datamart`、format_version 3）
 
 | ファイル | 内容 |
 | --- | --- |
 | `year=YYYY/part-0.parquet` | `race_id`・`horse_id`・`horse_number`と450列（float32、欠損はnull）。`(freeze_at, race_id, horse_number)`の順 |
 | `year=YYYY/races.parquet` | `race_id`・`race_date`・`scheduled_start_at`・`freeze_at`・`quote_published_at`・`card_size`・`runner_count` |
 | `year=YYYY/labels.parquet` | `race_id`・`horse_id`・`finish_position`（着順がなければnull、同着は同じ値）・`abnormal_code`・`started`・`final_win_odds`・`label_usable_after` |
+| `year=YYYY/quinella.parquet` | 1レース1行。`race_id`・`quinella_published_at`・`odds`（freezeの発表の、出走馬の組ごとの馬連のオッズ） |
+| `year=YYYY/combinations.parquet` | 1レース1行。`race_id`・`payout_status`・`unlisted_payouts`、確定オッズ（`final_quinella_odds`・`final_wide_low`・`final_wide_high`・`final_trio_odds`）、払戻（`win_payouts`・`quinella_payouts`・`wide_payouts`・`trio_payouts`） |
 | `held_races.json` | 保留したレースと理由 |
 | `manifest.json` | 規則の全体とSHA-256、対象期間、オッズの締切`quote_cutoff_minutes`、snapshot、履歴の件数、当てはめた値のSHA-256、ファイルのSHA-256と件数、出典 |
 
 ラベルは保存した出走馬の分だけである。freezeのオッズがない馬が2着か3着になったレースでは、その着順が抜ける（1着の場合は保留にする）。
 2005〜2025年には該当がないが、2・3着を使う側は、着順がそろっていることを確かめる。
 
-`make_datamart/tables/asof.py`の`read_asof_features`と`read_asof_labels`で読む。どちらもmanifestのSHA-256を渡し、年を選べる。
-特徴量の読込口はラベルのファイルを開かない。規則の版・列・定数がコードと違えば拒否する。
-締切は5分を既定とし、違う締切の表は、呼び出し側が明示したときだけ読む。version 1は読まない（締切を持たないほかは同じ形式である）。
+### 組合せのオッズと結果
+
+- listの並びは、出走馬を馬番の小さい順に並べたときの、馬・2頭の組・3頭の組の辞書順である。オッズがなければnullとする。
+- `quinella.parquet`はfreezeまでに分かる値で、入力の側に置く。`m5_l2`と同じ発表から作る。発表がなければ`quinella_published_at`はnull、`odds`の値はすべてnullになる。
+- `combinations.parquet`は結果である。確定オッズは、レースの行が1つで、確定（`headDataKubun` 5）のときだけ入れる。
+- 払戻は、1円の購入に対する受取（100円あたりの払戻 ÷ 100）である。払戻がなければ0とする。
+- **0は、外れか返還のどちらかである。** `labels.parquet`の`started`がfalseの馬を含む組合せは返還で、購入額が戻る。
+- `payout_status`が`final`のときだけ払戻を持つ。ほかの値は、`payout_missing`（行がない）、`payout_ambiguous`（行が2つ以上）、`payout_not_final`（確定していない）、
+  `special_payout`（特払い）、`unestablished`（不成立）、`refund_mismatch`（返還の馬番と`started`が食い違う）である。特払いと不成立は、どの券種でもレース全体に当てる。
+  2005〜2025年は、すべて`final`だった。
+- `unlisted_payouts`は、出走馬でない馬を含む払戻の数である。listには入らない（2005〜2025年は0件）。
+
+`make_datamart/tables/asof.py`の`read_asof_features`・`read_asof_labels`・`read_asof_quinella`・`read_asof_combination_results`で読む。どれもmanifestのSHA-256を渡し、年を選べる。
+特徴量と馬連のオッズの読込口は、結果のファイルを開かない。規則の版・列・定数がコードと違えば拒否する。
+締切は5分を既定とし、違う締切の表は、呼び出し側が明示したときだけ読む。version 1と2は読まない（version 1は締切、version 2は組合せの2ファイルがないほかは、同じ形式である）。
 年の抜け、レースの日付・発走時刻・freeze・頭数の
 食い違い、馬の重複、範囲外の馬番と着順、1着馬のいないレース、無限大の値、ラベルの利用時刻の誤りも拒否する。`held`は、選んだ年の保留だけを返す。
+
+### 組合せの照合（2026-12-29）
+
+snapshot `098ce3f4b5d7480282269218d80cef05`から、version 3を2つの締切で作り直した。
+
+| 確認 | 結果 |
+| --- | --- |
+| 既存の3つのファイルと`held_races.json`、規則、当てはめた値 | version 2とバイト単位で一致（5分前・10分前、21年） |
+| freezeの馬連のオッズ（2010〜2025年の約517万組） | 別に書いた試作のスクリプトの値と、すべて一致 |
+| 確定オッズ（同じ期間の馬連約517万組、ワイド約515万組、3連複約2,255万組） | すべて一致 |
+| 払戻（単勝・馬連・ワイド・3連複） | 払戻の表を別に読んだ値と、すべて一致 |
 
 ## 基準との照合（2026-12-26）
 
@@ -152,7 +177,8 @@ manifestの`history`に残す。1着馬がいないレースは、全馬の負�
 
 | 項目 | 値 |
 | --- | --- |
-| 2005〜2025年の構築 | 約4分（CPU時間約490秒、ピークcommit 8.7 GB、出力1.4 GB）。別の学習と同時に動かしたときは約7分 |
+| 2005〜2025年の構築 | 約4分（CPU時間約490秒、ピークcommit 8.7 GB、出力1.4 GB）。別の学習と同時に動かしたときは約7分。version 2での値 |
+| 同じ構築、version 3 | 出力1.6 GB。別の処理と同時に動かして、5分前の版が約14分、10分前の版が約24分（単独では測っていない） |
 | 当日の基礎列の計算（1日分） | 約1分 |
 | 1レースのfreezeの計算 | 最大3ミリ秒 |
 
@@ -165,4 +191,4 @@ manifestの`history`に残す。1着馬がいないレースは、全馬の負�
 | ---: | ---: | ---: |
 | 2.0019 | 1.9660 | 1.9689 |
 
-市場に対する改善は、0.0359から0.0330になった。2着・3着と確定オッズのモデルは、後のPRで確かめる。
+市場に対する改善は、0.0359から0.0330になった。2着・3着は[着順別の確率モデル](stage-probability-models.md)、確定オッズは[組合せの確定オッズの予測](combination-final-odds.md)で確かめた。

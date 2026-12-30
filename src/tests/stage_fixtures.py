@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,9 @@ import pyarrow as pa
 
 from data.loader.file_hash import file_sha256
 from make_datamart.tables.asof import (
+    COMBINATION_SCHEMA,
     LABEL_SCHEMA,
+    QUINELLA_SCHEMA,
     RACE_SCHEMA,
     ROW_SCHEMA,
     AsofDatamartWriter,
@@ -127,6 +130,90 @@ def with_features(world: StageWorld, features: np.ndarray) -> StageWorld:
     return replace(world, inputs=replace(world.inputs, features=features))
 
 
+def quinella_table(
+    world: StageWorld, races: Sequence[int], *, quote_cutoff_minutes: int = 5
+) -> pa.Table:
+    """Return the freeze-time quinella odds that the win market of each race implies."""
+    rows = []
+    for race in races:
+        share = np.exp(_race_values(world, race, world.inputs.column("m5_lq")))
+        start = world.inputs.freeze_at[race] + timedelta(minutes=5)
+        rows.append(
+            {
+                "race_id": world.inputs.race_ids[race],
+                "quinella_published_at": start - timedelta(minutes=quote_cutoff_minutes),
+                "odds": [0.775 / _share_of(share, pair) for pair in _listed(share, 2)],
+            }
+        )
+    return pa.Table.from_pylist(rows, schema=QUINELLA_SCHEMA)
+
+
+def combination_table(world: StageWorld, races: Sequence[int]) -> pa.Table:
+    """Return final odds that follow the final win odds, and payouts that follow the finish.
+
+    A quinella or trio pays its final odds, and a wide its lower bound.
+    """
+    rows = []
+    for race in races:
+        odds = _race_values(world, race, world.final_odds)
+        share = 1 / odds / np.nansum(1 / odds)
+        finish = _race_values(world, race, world.finish)
+        pairs, trios = _listed(share, 2), _listed(share, 3)
+        quinella = [0.775 / _share_of(share, pair) for pair in pairs]
+        wide = [0.775 / min(2.5 * _share_of(share, pair), 0.9) for pair in pairs]
+        trio = [0.75 / _share_of(share, chosen) for chosen in trios]
+        won = [chosen for chosen in trios if _leads(finish, chosen)]
+        rows.append(
+            {
+                "race_id": world.inputs.race_ids[race],
+                "payout_status": "final",
+                "unlisted_payouts": 0,
+                "final_quinella_odds": _known(quinella),
+                "final_wide_low": _known([0.9 * price for price in wide]),
+                "final_wide_high": _known([1.1 * price for price in wide]),
+                "final_trio_odds": _known(trio),
+                "win_payouts": np.where(finish == 1, np.nan_to_num(odds), 0.0).tolist(),
+                "quinella_payouts": [
+                    price if _leads(finish, pair) else 0.0
+                    for price, pair in zip(quinella, pairs, strict=True)
+                ],
+                "wide_payouts": [
+                    0.9 * price if any(set(pair) <= set(chosen) for chosen in won) else 0.0
+                    for price, pair in zip(wide, pairs, strict=True)
+                ],
+                "trio_payouts": [
+                    price if chosen in won else 0.0
+                    for price, chosen in zip(trio, trios, strict=True)
+                ],
+            }
+        )
+    return pa.Table.from_pylist(rows, schema=COMBINATION_SCHEMA)
+
+
+def _race_values(world: StageWorld, race: int, values: np.ndarray) -> np.ndarray:
+    return values[world.inputs.offsets[race] : world.inputs.offsets[race + 1]]
+
+
+def _listed(values: np.ndarray, size: int) -> list[tuple[int, ...]]:
+    return list(combinations(range(len(values)), size))
+
+
+def _share_of(share: np.ndarray, chosen: tuple[int, ...]) -> float:
+    """Return a plausible pool share of a pair or trio from the win shares."""
+    return float(np.prod(share[list(chosen)])) * (2 if len(chosen) == 2 else 8)
+
+
+def _leads(finish: np.ndarray, chosen: tuple[int, ...]) -> bool:
+    """Return whether the chosen horses all placed and no other horse beat the last of them."""
+    places = finish[list(chosen)]
+    others = np.delete(finish, list(chosen))
+    return bool(places.min() > 0 and not np.any((others > 0) & (others < places.max())))
+
+
+def _known(prices: Sequence[float]) -> list[float | None]:
+    return [price if np.isfinite(price) else None for price in prices]
+
+
 def write_datamart(
     path: Path, world: StageWorld, *, quote_cutoff_minutes: int = 5, snapshot_id: str = "one"
 ) -> tuple[Path, str]:
@@ -193,6 +280,8 @@ def write_datamart(
                     },
                     LABEL_SCHEMA,
                 ),
+                quinella_table(world, chosen, quote_cutoff_minutes=quote_cutoff_minutes),
+                combination_table(world, chosen),
                 (),
             )
         )

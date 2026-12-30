@@ -115,7 +115,10 @@ coherent responsibility and have a name that describes that responsibility.
   feature and label readers, to `make_datamart/tables/asof.py`. Raise the rule version for any
   change of a value or meaning. The quote cutoff (ADR-060 Amendment 1) is not a rule: it
   simulates a late odds feed for an evaluation, and no other cutoff than freeze may train a
-  model or feed a race day.
+  model or feed a race day. The order of pairs and trios belongs to
+  `make_features/asof_history/combinations.py` alone; the freeze-time quinella of every pair
+  comes out of `calculate_race`; final odds and payouts are decoded in
+  `make_datamart/combination_results.py` and only ever reach label files (Amendment 2).
 - ADR-062's stage probability models keep inputs and results in separate types
   (`models/dataset/stage_arrays.py`); a function that predicts never receives a result. Rows
   stay in `(race_id, horse_number)` order, because LightGBM samples rows by position. The joint
@@ -124,6 +127,13 @@ coherent responsibility and have a name that describes that responsibility.
   `models/experiments/stage_models.py`; the yearly loop reuses `plan_yearly_folds` for the label
   boundary. `model predict-stages-yearly` never publishes or prints a result or a loss, early
   stopping included, and `model evaluate-stages` opens the results of `score_years` only.
+- ADR-064's combination odds follow the same split. One year's features, fit and prediction
+  belong to `models/experiments/combination_odds.py`, the payout ratio to
+  `models/market/payout_ratio.py` and the trio market blend to
+  `models/probability/trio_market_blend.py`. The payout ratio of purchase year `Y` equals the
+  score of year `Y - 1`: while developing, pass `last_year=2020`, and never print, log or
+  review the ratios of a later purchase year before the code is fixed. The pinned readers that
+  both stage CLIs use belong to `cli/stage_inputs.py`.
 - Dataset types, schema, validation, availability and construction have distinct owners.
   Model artifacts belong to `artifacts/native_model.py`, native LightGBM to `backends/`.
   The ADR-038 final PL model artifact belongs to `artifacts/pl_model.py`; like

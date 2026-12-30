@@ -78,6 +78,17 @@
 - 1着馬に血統登録番号がないレースも、1着馬がいるレースとして履歴に入れる。はじめの実装は、番号のない行を除いた後に1着馬を探していたので、
   上の表の規則と違っていた。1998〜2025年の中央に該当はなく、値は変わらない。
 
+### Amendment 2: 組合せのオッズと結果、format_version 3（2026-12-29）
+
+- 2026-12-29に人間の承認を受けてこのADRへ追加した（ADRのStatusはAcceptedのまま）。Issue #142、
+  [ADR-064](ADR-064-predict-combination-final-odds-yearly-and-correct-them-by-paid-returns.md)。
+- 年ごとに2つのファイルを加える。`quinella.parquet`はfreezeの発表の、出走馬の組ごとの馬連のオッズで、入力の側に置く。`combinations.parquet`は、馬連・ワイド・3連複の
+  確定オッズと、単勝・馬連・ワイド・3連複の払戻で、ラベルの側に置く。読込口も分け、入力の読込口はラベルのファイルを開かない。
+- `quinella.parquet`は、`m5_l2`と同じ発表から、同じ`calculate_race`が作る。当日も同じ値を使うためである。
+- 450列の値、規則の版、既存の3つのファイルは変えない。`format_version`を3に上げ、version 2は読まない。
+- 読む生の表に、確定オッズの4表（`NL_O2_ODDS_UMAREN`・`NL_O3_ODDS_WIDE`・`NL_O5_ODDS_SANREN`・`NL_O5_OddsSanrenInfo`）と`NL_HR_PAY`を加える。
+- Rollbackの「ほかの成果物はこの形式を読まない」は、ADR-062とADR-064の予測と採点には当てはまらない。運用の経路が読まないことは変わらない。
+
 ---
 
 ## Rationale
@@ -245,3 +256,4 @@ Reason not selected:
 | --- | --- | --- |
 | 2026-12-25 | Accepted | 着順別の経路を並べて作ることと、説明変数の契約を決定 |
 | 2026-12-26 | Accepted | Amendment 1: 古いオッズでの評価のための締切`--quote-cutoff-minutes`とformat_version 2、番号のない1着馬の扱いの修正（#142、#78、[ADR-062](ADR-062-evaluate-the-stage-probability-models-on-yearly-walk-forward-predictions.md)） |
+| 2026-12-29 | Accepted | Amendment 2: 組合せごとの馬連のオッズ・確定オッズ・払戻の2ファイルとformat_version 3（#142、[ADR-064](ADR-064-predict-combination-final-odds-yearly-and-correct-them-by-paid-returns.md)） |

@@ -12,6 +12,7 @@ from typing import Literal
 
 import numpy as np
 
+from make_features.asof_history.combinations import pair_places, runner_pairs
 from make_features.asof_history.contract import (
     DETAILED_LEADS,
     FREEZE_OFFSET_MINUTES,
@@ -48,12 +49,16 @@ class RaceMarket:
     """Hold the runners of one race and their market columns.
 
     ``runners`` marks the given card rows; ``values`` has one float64 row per runner in
-    ``contract.MARKET_COLUMNS`` order.
+    ``contract.MARKET_COLUMNS`` order. ``quinella_odds`` holds the freeze-time odds of every
+    pair of runners in ``combinations.runner_pairs`` order, NaN without a price;
+    ``quinella_minute`` is -1 when no quinella was published by freeze.
     """
 
     runners: BoolArray
     published_minute: int
     values: FloatArray
+    quinella_minute: int
+    quinella_odds: FloatArray
 
 
 def publication_positions(
@@ -102,7 +107,28 @@ def read_market(
         return "fewer_than_five_runners"
     columns = _market_columns(slots[runners], start_minute, quotes, pairs, at)
     values = np.stack([columns[column.name] for column in MARKET_COLUMNS], axis=1)
-    return RaceMarket(runners, int(quotes.minute[at[FREEZE_OFFSET_MINUTES]]), values)
+    quinella_minute, quinella_odds = _freeze_quinella(slots[runners], start_minute, pairs)
+    return RaceMarket(
+        runners,
+        int(quotes.minute[at[FREEZE_OFFSET_MINUTES]]),
+        values,
+        quinella_minute,
+        quinella_odds,
+    )
+
+
+def _freeze_quinella(
+    slots: IntArray, start_minute: int, pairs: QuinellaQuotes
+) -> tuple[int, FloatArray]:
+    """Return the minute and the odds of the publication that ``m5_l2`` summarises."""
+    low, high = runner_pairs(len(slots))
+    leads = (FREEZE_OFFSET_MINUTES,)
+    row = publication_positions(pairs.minute, start_minute, leads)[FREEZE_OFFSET_MINUTES]
+    if row < 0:
+        return -1, np.full(len(low), np.nan)
+    # A publication lists the pairs of all horse numbers in the same order as a race's list.
+    places = pair_places(RUNNER_SLOTS)[slots[low], slots[high]]
+    return int(pairs.minute[row]), pairs.odds[row][places]
 
 
 def _market_columns(

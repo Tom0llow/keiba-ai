@@ -2,6 +2,7 @@
 
 [ADR-062](decisions/ADR-062-evaluate-the-stage-probability-models-on-yearly-walk-forward-predictions.md)のモデルの定義、保存形式、結果の記録である。
 入力は[着順別モデルの入力](asof-history-features.md)の450列である。運用中のPL・購入案は、このモデルを使わない。
+この予測から馬連・ワイド・3連複の確定オッズを予測し、同時確率を3連複の市場と合成する方法は、[組合せの確定オッズの予測](combination-final-odds.md)に書く。
 
 ## 作り方
 
@@ -301,5 +302,9 @@ P(i, j, k) = p_win(i) × e^v(i,j) / Σ_{j'≠i} e^v(i,j') × e^s(k) / Σ_{k'≠i
 | `predict-stages-yearly`（購入年2010〜2025年、10分前の版を含む、8スレッド） | 76分。1年あたり1.2分（2010年）〜13分（2024年）。ほかの処理と同時に動いた時間を含む |
 | `evaluate-stages`（11年） | 2.7分 |
 | 予測の出力 | 2つの表で122 MB |
+
+2026-12-29に、datamartをformat_version 3で作り直し（[ADR-060](decisions/ADR-060-build-the-stage-model-path-beside-the-pl-path.md) Amendment 2）、`predict-stages-yearly`を実行し直した。
+2つの予測のファイルは、上の採点に使ったものとバイト単位で一致した（新しいmanifestのSHA-256は`4f185db831d6cacbbf0c5d830fc28303799b11f909682a97f76c9980f840976c`）。
+開発年の採点も同じ値になった。2021〜2025年の採点は、やり直していない。
 
 単勝の確定オッズの木は、ほとんどの年で上限の600本まで使った。早期停止が働いていないので、本数を増やせば良くなる可能性がある。試作の定義のままとし、変えていない。

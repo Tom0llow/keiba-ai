@@ -21,10 +21,23 @@ from models.dataset.stage_arrays import (
     FloatArray,
     StageLabels,
 )
-from models.evaluation.probability_metrics import paired_bootstrap_comparison
-from models.evaluation.stage_metrics import LOSS_NAMES, BandTotals, top3_losses
+from models.evaluation.stage_metrics import (
+    LOSS_NAMES,
+    MARGINAL_VALUES,
+    TICKET_POOLS,
+    BandTotals,
+    BootstrapSettings,
+    RaceLosses,
+    add_marginals,
+    add_tickets,
+    loss_report,
+    mean_losses,
+    paired_difference,
+    placed_positions,
+    top3_losses,
+)
 from models.probability.conditional_logit import chosen_log_loss, race_log_softmax
-from models.probability.ordered_top3 import combine_stages, top3_marginals
+from models.probability.ordered_top3 import combine_stages, expand_win_strengths
 from models.probability.plackett_luce import OrderProbabilities
 from models.serialization.stage_predictions import StagePredictions
 
@@ -52,8 +65,6 @@ LIMITATIONS: Final = (
     "The place models are trained on eight runners or more; smaller fields are extrapolated.",
 )
 _CALIBRATED = (STAGE, "one_strength_with_exponents", "one_strength")
-_BAND_VALUES = ("win", "top2", "top3", "actual_win", "actual_top2", "actual_top3")
-_TICKETS = ("quinella", "wide", "trio")
 
 
 @dataclass(frozen=True)
@@ -67,6 +78,13 @@ class EvaluationSettings:
     win_probability_bands: tuple[float, ...]
     ticket_probability_bands: tuple[float, ...]
 
+    @property
+    def bootstrap(self) -> BootstrapSettings:
+        """Return the bootstrap over races."""
+        return BootstrapSettings(
+            self.bootstrap_resamples, self.bootstrap_seed, self.bootstrap_confidence
+        )
+
 
 @dataclass(frozen=True)
 class _Exponents:
@@ -74,23 +92,6 @@ class _Exponents:
     third: float
     market_second: float
     market_third: float
-
-
-@dataclass
-class _Losses:
-    """Collect the losses of every method, race by race."""
-
-    years: list[int]
-    methods: dict[str, list[FloatArray]]
-
-    @classmethod
-    def empty(cls, methods: Sequence[str]) -> _Losses:
-        return cls([], {name: [] for name in methods})
-
-    def add(self, year: int, losses: Mapping[str, FloatArray]) -> None:
-        self.years.append(year)
-        for name, values in losses.items():
-            self.methods[name].append(values)
 
 
 def evaluate_stages(
@@ -225,7 +226,9 @@ def _winner_report(
                 "method": method,
                 "baseline": baseline,
                 "races": int(np.count_nonzero(common)),
-                **_difference(by_race[method][common], by_race[baseline][common], settings),
+                **paired_difference(
+                    by_race[method][common], by_race[baseline][common], settings.bootstrap
+                ),
             }
             for method, baseline in pairs
             if np.any(common := blended | (method == "winner_model"))
@@ -250,13 +253,13 @@ def _place_report(
     settings: EvaluationSettings,
 ) -> dict[str, object]:
     """Score the ordered top three of every method, and calibrate the larger fields."""
-    losses = {name: _Losses.empty(tuple(METHODS)) for name in ("large", "small")}
+    losses = {name: RaceLosses.empty(tuple(METHODS)) for name in ("large", "small")}
     win_bands = {
-        name: BandTotals(settings.win_probability_bands, _BAND_VALUES) for name in _CALIBRATED
+        name: BandTotals(settings.win_probability_bands, MARGINAL_VALUES) for name in _CALIBRATED
     }
     tickets = {
         name: BandTotals(settings.ticket_probability_bands, ("predicted", "hit"))
-        for name in _TICKETS
+        for name in TICKET_POOLS
     }
     for position in np.flatnonzero(labels.place_races).tolist():
         race = int(chosen[position])
@@ -264,7 +267,7 @@ def _place_report(
         if year not in exponents:
             continue
         finish = labels.finish_positions[labels.offsets[position] : labels.offsets[position + 1]]
-        placed = _placed(finish)
+        placed = placed_positions(finish)
         orders = _method_orders(predictions, race, exponents[year])
         large = len(finish) >= MINIMUM_STAGE_RUNNERS
         losses["large" if large else "small"].add(
@@ -272,20 +275,15 @@ def _place_report(
         )
         if large:
             for name, bands in win_bands.items():
-                _add_marginals(bands, orders[name], finish)
-            _add_tickets(tickets, orders[STAGE], placed)
+                add_marginals(bands, orders[name], finish)
+            add_tickets(tickets, orders[STAGE], placed)
     return {
         "place_methods": dict(METHODS),
-        "eight_or_more_runners": _loss_report(losses["large"], settings),
-        "five_to_seven_runners": _loss_report(losses["small"], settings),
+        "eight_or_more_runners": loss_report(losses["large"], STAGE, settings.bootstrap),
+        "five_to_seven_runners": loss_report(losses["small"], STAGE, settings.bootstrap),
         "win_probability_bands": {name: bands.report() for name, bands in win_bands.items()},
         "ticket_probability_bands": {name: bands.report() for name, bands in tickets.items()},
     }
-
-
-def _placed(finish: np.ndarray) -> tuple[int, int, int]:
-    first, second, third = (int(np.flatnonzero(finish == place)[0]) for place in (1, 2, 3))
-    return first, second, third
 
 
 def _method_orders(
@@ -301,102 +299,14 @@ def _method_orders(
     market = market / market.sum()
     return {
         STAGE: combine_stages(win, second.astype(np.float64), predictions.third_scores[rows]),
-        "one_strength_with_exponents": _one_strength(
+        "one_strength_with_exponents": expand_win_strengths(
             win, exponents.second * log_win, exponents.third * log_win
         ),
-        "one_strength": _one_strength(win, np.log(win), np.log(win)),
-        "market": _one_strength(market, share, share),
-        "market_with_exponents": _one_strength(
+        "one_strength": expand_win_strengths(win, np.log(win), np.log(win)),
+        "market": expand_win_strengths(market, share, share),
+        "market_with_exponents": expand_win_strengths(
             market, exponents.market_second * share, exponents.market_third * share
         ),
-    }
-
-
-def _one_strength(win: FloatArray, second: FloatArray, third: FloatArray) -> OrderProbabilities:
-    """Expand win probabilities when the second place does not depend on who won."""
-    return combine_stages(win, np.broadcast_to(second, (len(win), len(win))), third)
-
-
-def _add_marginals(bands: BandTotals, orders: OrderProbabilities, finish: np.ndarray) -> None:
-    marginals = top3_marginals(orders)
-    actual = [((finish >= 1) & (finish <= last)).astype(np.float64) for last in (1, 2, 3)]
-    bands.add(marginals.win, marginals.win, marginals.top2, marginals.top3, *actual)
-
-
-def _add_tickets(
-    tickets: Mapping[str, BandTotals], orders: OrderProbabilities, placed: tuple[int, int, int]
-) -> None:
-    """Add every pair and trio of one race once, with its hit."""
-    size = len(orders.exacta)
-    low, high = np.triu_indices(size, 1)
-    first_two = np.isin(low, placed[:2]) & np.isin(high, placed[:2])
-    first_three = np.isin(low, placed) & np.isin(high, placed)
-    tickets["quinella"].add(
-        orders.quinella[low, high], orders.quinella[low, high], first_two.astype(np.float64)
-    )
-    tickets["wide"].add(
-        orders.wide[low, high], orders.wide[low, high], first_three.astype(np.float64)
-    )
-    a, b, c = np.indices((size, size, size)).reshape(3, -1)
-    rising = (a < b) & (b < c)
-    a, b, c = a[rising], b[rising], c[rising]
-    hit = np.isin(a, placed) & np.isin(b, placed) & np.isin(c, placed)
-    probability = orders.trio[a, b, c]
-    tickets["trio"].add(probability, probability, hit.astype(np.float64))
-
-
-def _loss_report(losses: _Losses, settings: EvaluationSettings) -> dict[str, object]:
-    years = np.array(losses.years, dtype=np.int64)
-    if not len(years):
-        return {"races": 0, "pooled": None, "by_year": [], "differences": []}
-    values = {name: np.stack(rows) for name, rows in losses.methods.items()}
-    return {
-        "races": len(years),
-        "pooled": _means(values, np.ones(len(years), dtype=np.bool_)),
-        "by_year": [
-            {
-                "year": year,
-                "races": int(np.count_nonzero(years == year)),
-                "losses": _means(values, years == year),
-            }
-            for year in sorted(set(years.tolist()))
-        ],
-        "differences": [
-            {
-                "method": STAGE,
-                "baseline": name,
-                "loss": loss,
-                **_difference(values[STAGE][:, column], values[name][:, column], settings),
-            }
-            for name in METHODS
-            if name != STAGE
-            for column, loss in enumerate(LOSS_NAMES)
-        ],
-    }
-
-
-def _means(values: Mapping[str, FloatArray], selected: BoolArray) -> dict[str, dict[str, float]]:
-    return {
-        name: dict(zip(LOSS_NAMES, table[selected].mean(axis=0).tolist(), strict=True))
-        for name, table in values.items()
-    }
-
-
-def _difference(
-    method: FloatArray, baseline: FloatArray, settings: EvaluationSettings
-) -> dict[str, object]:
-    """Return the mean paired difference and its interval over races, not over seeds."""
-    comparison = paired_bootstrap_comparison(
-        method,
-        baseline,
-        resamples=settings.bootstrap_resamples,
-        seed=settings.bootstrap_seed,
-        confidence=settings.bootstrap_confidence,
-    )
-    return {
-        "mean_difference": comparison.mean_difference,
-        "interval_lower": comparison.confidence_interval_lower,
-        "interval_upper": comparison.confidence_interval_upper,
     }
 
 
@@ -411,7 +321,7 @@ def _delayed_report(
     """Compare the same races predicted from the normal and from the older publication."""
     position_of = {name: race for race, name in enumerate(delayed.race_ids)}
     names = (STAGE, "market")
-    normal, older = _Losses.empty(names), _Losses.empty(names)
+    normal, older = RaceLosses.empty(names), RaceLosses.empty(names)
     counts = Counter[str]()
     for position in np.flatnonzero(labels.stage_races).tolist():
         race = int(chosen[position])
@@ -423,7 +333,7 @@ def _delayed_report(
             counts["not_predicted"] += 1
             continue
         rows = slice(int(labels.offsets[position]), int(labels.offsets[position + 1]))
-        placed = _placed(labels.finish_positions[rows])
+        placed = placed_positions(labels.finish_positions[rows])
         base = int(predictions.offsets[race])
         horses = predictions.horse_ids[base : int(predictions.offsets[race + 1])]
         late_horses = delayed.horse_ids[int(delayed.offsets[late]) : int(delayed.offsets[late + 1])]
@@ -452,13 +362,15 @@ def _delayed_report(
     ]
     return {
         **report,
-        "normal": _means(tables[0], everything),
-        "delayed": _means(tables[1], everything),
+        "normal": mean_losses(tables[0], everything),
+        "delayed": mean_losses(tables[1], everything),
         "differences": [
             {
                 "method": name,
                 "loss": loss,
-                **_difference(tables[1][name][:, column], tables[0][name][:, column], settings),
+                **paired_difference(
+                    tables[1][name][:, column], tables[0][name][:, column], settings.bootstrap
+                ),
             }
             for name in names
             for column, loss in enumerate(LOSS_NAMES)

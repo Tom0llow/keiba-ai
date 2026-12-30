@@ -615,7 +615,7 @@ uv run python src/main.py datamart build-reference --config-name measure --overr
 
 ## 着順別モデルの入力を構築する
 
-`datamart build-asof`は、固定snapshotから、着順別の確率モデル（#142）の入力450列とラベルを年ごとのParquetへ保存する。参考特徴量とは
+`datamart build-asof`は、固定snapshotから、着順別の確率モデル（#142）の入力450列、freezeの馬連のオッズ、ラベル、組合せの確定オッズと払戻を、年ごとのParquetへ保存する。参考特徴量とは
 別の経路で、運用中のPL・購入案はこの出力を読まない（[ADR-060](docs/decisions/ADR-060-build-the-stage-model-path-beside-the-pl-path.md)）。
 
 ```powershell
@@ -638,6 +638,20 @@ uv run python src/main.py model evaluate-stages --config-name develop --override
 - 10分前のオッズでの採点は、`delayed_datamart_path`と`delayed_datamart_manifest_sha256`に`--quote-cutoff-minutes 10`の版を渡して学習する。
 - `develop`は2010〜2020年、`confirm`は2021〜2025年を採点する。`confirm`は、コードを固定した後に1回だけ使う。
 - 式・設定・保存形式・結果は[着順別の確率モデル](docs/stage-probability-models.md)を参照する。
+
+## 組合せの確定オッズを年ごとに予測し、採点する
+
+`model predict-combination-odds-yearly`は、5分前の情報から、馬連・ワイド・3連複の全組合せの確定オッズを購入年ごとに予測し、払戻との比と、3連複の市場との合成の係数とともに保存する。
+`model evaluate-combination-odds`は、保存した予測を、設定の年だけ採点する（[ADR-064](docs/decisions/ADR-064-predict-combination-final-odds-yearly-and-correct-them-by-paid-returns.md)）。運用中のPL・購入案は、これらの出力を読まない。
+
+```powershell
+uv run python src/main.py model predict-combination-odds-yearly --override stage_predictions_path=output/stage-predictions --override stage_predictions_manifest_sha256=<manifestのSHA-256> --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override last_year=2020 --output output/combination-odds
+uv run python src/main.py model evaluate-combination-odds --config-name develop --override predictions_path=output/combination-odds --override predictions_manifest_sha256=<manifestのSHA-256> --override stage_predictions_path=output/stage-predictions --override stage_predictions_manifest_sha256=<manifestのSHA-256> --override datamart_path=<datamart> --override datamart_manifest_sha256=<manifestのSHA-256> --override delayed_datamart_path=null --override delayed_datamart_manifest_sha256=null --output output/combination-odds-evaluation
+```
+
+- 10分前のオッズでの採点には、両方のコマンドの`delayed_datamart_path`と`delayed_datamart_manifest_sha256`に、確率の予測に使った`--quote-cutoff-minutes 10`の版を渡す。採点で省くときは、上のように`null`を明示する。
+- 開発では必ず`last_year=2020`を付ける。2025年までの予測は、2021〜2024年の結果の一部を含むので、コードを固定した後に1回だけ作る。`confirm`での採点も1回だけとする。
+- 式・設定・保存形式・結果は[組合せの確定オッズの予測](docs/combination-final-odds.md)を参照する。
 
 ## 当日の未確定レースの参考特徴量を作る
 

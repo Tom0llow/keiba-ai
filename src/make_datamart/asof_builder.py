@@ -15,9 +15,13 @@ from typing import Final
 import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
+import pyarrow.compute as pc
 
+from make_datamart.combination_results import CombinationResults, RaceCombinations
 from make_datamart.tables.asof import (
+    COMBINATION_SCHEMA,
     LABEL_SCHEMA,
+    QUINELLA_SCHEMA,
     RACE_SCHEMA,
     ROW_SCHEMA,
     TIMESTAMP,
@@ -142,9 +146,15 @@ class AsofDatamartBuilder:
         return sorted(chosen, key=lambda pair: (pair[0], pair[1] or ""))
 
     def build_year(
-        self, year: int, win_place: WinPlaceQuotes, quinella: QuinellaQuotes
+        self,
+        year: int,
+        win_place: WinPlaceQuotes,
+        quinella: QuinellaQuotes,
+        results: CombinationResults,
     ) -> AsofYear:
         """Complete every target race of one year, or hold it with its reason.
+
+        ``results`` reaches the label tables only.
 
         Raises:
             ValueError: If a target race has a publication newer than the cutoff.
@@ -180,6 +190,8 @@ class AsofDatamartBuilder:
             self._row_table(complete),
             self._race_table(complete),
             self._label_table(complete),
+            self._quinella_table(complete),
+            self._combination_table(complete, results),
             tuple(held),
         )
 
@@ -271,6 +283,42 @@ class AsofDatamartBuilder:
             schema=LABEL_SCHEMA,
         )
 
+    def _quinella_table(self, complete: Sequence[tuple[int, IntArray, RaceFeatures]]) -> pa.Table:
+        minute = np.array([f.quinella_minute for _, _, f in complete], dtype=np.int64)
+        return pa.Table.from_arrays(
+            [
+                pa.array([str(self._races.race_id[race]) for race, _, _ in complete], pa.string()),
+                pc.if_else(pa.array(minute >= 0), _utc(np.maximum(minute, 0)), None),
+                _lists([f.quinella_odds for _, _, f in complete], pa.float32()),
+            ],
+            schema=QUINELLA_SCHEMA,
+        )
+
+    def _combination_table(
+        self, complete: Sequence[tuple[int, IntArray, RaceFeatures]], results: CombinationResults
+    ) -> pa.Table:
+        found: list[RaceCombinations] = []
+        for race, runners, _ in complete:
+            numbers = self._entries.number[runners].astype(np.int64)
+            started = ~np.isin(self._entries.abnormal[runners], NEVER_STARTED_CODES)
+            found.append(results.of_race(str(self._races.race_id[race]), numbers, started))
+        return pa.Table.from_arrays(
+            [
+                pa.array([str(self._races.race_id[race]) for race, _, _ in complete], pa.string()),
+                pa.array([item.payout_status for item in found], pa.string()),
+                pa.array([item.unlisted_payouts for item in found], pa.int16()),
+                _lists([item.final_quinella for item in found], pa.float32()),
+                _lists([item.final_wide_low for item in found], pa.float32()),
+                _lists([item.final_wide_high for item in found], pa.float32()),
+                _lists([item.final_trio for item in found], pa.float32()),
+                _lists([item.win_payouts for item in found], pa.float64()),
+                _lists([item.quinella_payouts for item in found], pa.float64()),
+                _lists([item.wide_payouts for item in found], pa.float64()),
+                _lists([item.trio_payouts for item in found], pa.float64()),
+            ],
+            schema=COMBINATION_SCHEMA,
+        )
+
     def _keys(self, entry: IntArray) -> list[pa.Array]:
         return [
             pa.array(self._races.race_id[self._entries.race[entry]], pa.string()),
@@ -304,6 +352,17 @@ def _joined(parts: Sequence[IntArray]) -> IntArray:
 
 def _nullable(values: npt.NDArray[np.float32] | FloatArray) -> pa.Array:
     return pa.array(values, mask=np.isnan(values))
+
+
+def _lists(values: Sequence[FloatArray | None], kind: pa.DataType) -> pa.Array:
+    """Return one list per race; NaN becomes null, and None a missing list."""
+    ends = np.cumsum([0, *(0 if part is None else len(part) for part in values)])
+    parts = [part for part in values if part is not None]
+    flat = np.concatenate(parts) if parts else np.empty(0)
+    absent = pa.array([part is None for part in values], pa.bool_())
+    return pa.ListArray.from_arrays(
+        pa.array(ends.astype(np.int32)), _nullable(flat).cast(kind), mask=absent
+    )
 
 
 def _utc(jst_minutes: IntArray) -> pa.Array:

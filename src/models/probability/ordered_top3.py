@@ -50,7 +50,40 @@ def combine_stages(
     # Row (i, j) scores the third horse; subtracting a common sum would lose small fields.
     blocked = itself[:, None, :] | itself[None, :, :]
     third = _softmax(np.where(blocked, -np.inf, third_scores))
-    trifecta = exacta[:, :, None] * np.where(itself[:, :, None], 0.0, third)
+    return _orders(exacta, exacta[:, :, None] * np.where(itself[:, :, None], 0.0, third))
+
+
+def expand_win_strengths(
+    win: FloatArray, second: FloatArray, third: FloatArray
+) -> OrderProbabilities:
+    """Combine stages whose second place does not depend on who won.
+
+    ``second`` and ``third`` hold one log strength per horse.
+    """
+    return combine_stages(win, np.broadcast_to(second, (len(win), len(win))), third)
+
+
+def orders_from_trifecta(trifecta: FloatArray) -> OrderProbabilities:
+    """Return every probability of a complete ordered top-three distribution.
+
+    Raises:
+        ValueError: If the table is not a distribution over three distinct horses.
+    """
+    size = len(trifecta)
+    if trifecta.shape != (size, size, size) or not np.all(np.isfinite(trifecta)):
+        raise ValueError("an ordered top-three table must be a finite cube")
+    itself = np.eye(size, dtype=np.bool_)
+    repeated = itself[:, None, :] | itself[None, :, :] | itself[:, :, None]
+    if (
+        np.any(trifecta < 0)
+        or np.any(trifecta[repeated] != 0)
+        or abs(float(trifecta.sum()) - 1.0) > _NORMALIZATION_TOLERANCE
+    ):
+        raise ValueError("an ordered top-three table must be a distribution of distinct horses")
+    return _orders(trifecta.sum(axis=2), trifecta)
+
+
+def _orders(exacta: FloatArray, trifecta: FloatArray) -> OrderProbabilities:
     trio = np.zeros_like(trifecta)
     for axes in permutations(range(3)):
         trio += trifecta.transpose(axes)
@@ -79,4 +112,4 @@ def _softmax(scores: FloatArray) -> FloatArray:
     return np.asarray(np.divide(strengths, total, out=np.zeros_like(strengths), where=total > 0))
 
 
-__all__ = ["combine_stages", "top3_marginals"]
+__all__ = ["combine_stages", "expand_win_strengths", "orders_from_trifecta", "top3_marginals"]

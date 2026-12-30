@@ -35,7 +35,7 @@ def datamart_build_asof(
         ),
     ] = 5,
 ) -> None:
-    """Calculate the stage-model features and labels, and publish yearly Parquet."""
+    """Calculate the stage-model features, odds and results, and publish yearly Parquet."""
     started = perf_counter()
     try:
         summary = _build(
@@ -74,6 +74,7 @@ def _build(
         validate_quote_cutoff,
         validate_target_period,
     )
+    from make_datamart.combination_results import RESULT_COLUMNS, decode_combination_results
     from make_datamart.tables.asof import AsofDatamartWriter
     from make_features.asof_history import contract, source
     from models.experiments.provenance import experiment_provenance
@@ -87,7 +88,9 @@ def _build(
     snapshot = FixedSnapshot(processed_root, snapshot_id=snapshot_id)
     o1, o2 = "ARCHIVE_O1_ODDS_TANFUKUWAKU", "ARCHIVE_O2_ODDS_UMAREN"
     workout_tables = [spec.table for spec in contract.WORKOUTS]
-    snapshot.pin(("NL_RA_RACE", "NL_SE_RACE_UMA", "NL_UM_UMA", *workout_tables, o1, o2))
+    snapshot.pin(
+        ("NL_RA_RACE", "NL_SE_RACE_UMA", "NL_UM_UMA", *workout_tables, o1, o2, *RESULT_COLUMNS)
+    )
     _progress("hash", started)
     provenance = experiment_provenance()
 
@@ -147,7 +150,15 @@ def _build(
             quotes = source.decode_win_place(win_place.read_pairs_table(year, chosen))
             chosen = builder.publications(quinella.scan_table(year), year, contract.QUINELLA_LEADS)
             pairs = source.decode_quinella(quinella.read_pairs_table(year, chosen))
-            output = builder.build_year(year, quotes, pairs)
+            results = decode_combination_results(
+                {
+                    name: snapshot.read_table(
+                        name, columns=columns, years=(year, year), venues=venues
+                    )
+                    for name, columns in RESULT_COLUMNS.items()
+                }
+            )
+            output = builder.build_year(year, quotes, pairs, results)
             writer.write_year(output)
             totals["races"] += output.races.num_rows
             totals["rows"] += output.rows.num_rows

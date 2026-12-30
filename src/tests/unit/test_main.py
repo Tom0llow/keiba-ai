@@ -48,6 +48,8 @@ def cli_color_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
         ["model", "prepare-input"],
         ["model", "predict-stages-yearly"],
         ["model", "evaluate-stages"],
+        ["model", "predict-combination-odds-yearly"],
+        ["model", "evaluate-combination-odds"],
         ["datamart"],
         ["datamart", "build-reference"],
         ["datamart", "build-reference-prediction"],
