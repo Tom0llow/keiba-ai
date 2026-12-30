@@ -15,6 +15,7 @@ from jra_van_retriever.acquisition.setting_xml import (
 from jra_van_retriever.config.profiles import (
     JVLinkConfig,
     JVLinkProfile,
+    ProfitReportProfile,
     RaceDayAutomationProfile,
 )
 from jra_van_retriever.config.validation import validate_historical_odds_batch
@@ -631,6 +632,60 @@ def test_repository_config_loads_race_day_automation() -> None:
         retry_wait_seconds=(5, 30, 60),
         webhook_url_file=(Path.home() / ".keiba-ai" / "discord-webhook-url").resolve(),
     )
+
+
+def test_repository_config_loads_the_profit_report() -> None:
+    root = Path(__file__).parents[3]
+    config = JVLinkConfig.from_toml(root / "configs" / "jvlink.toml")
+
+    profit_report = ProfitReportProfile.from_toml(root / "configs" / "jvlink.toml")
+
+    assert profit_report == ProfitReportProfile(
+        purchase_ledger=(root / "data" / "purchases" / "ledger.jsonl").resolve(),
+        webhook_url_file=(Path.home() / ".keiba-ai" / "discord-profit-webhook-url").resolve(),
+    )
+    assert config.race_day_automation is not None
+    assert profit_report is not None
+    # The profit never shares the channel of the capture notices.
+    assert profit_report.webhook_url_file != config.race_day_automation.webhook_url_file
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("purchase_ledger = ", "ledger = ", "unsupported settings"),
+        ('purchase_ledger = "../data/purchases/ledger.jsonl"', "", "purchase_ledger must be"),
+        ('"~/.keiba-ai/discord-profit-webhook-url"', '""', "webhook_url_file must be"),
+    ],
+)
+def test_only_the_profit_report_rejects_its_invalid_section(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    source = Path(__file__).parents[3] / "configs" / "jvlink.toml"
+    head, section = source.read_text(encoding="utf-8").split("\n[profit_report]\n")
+    assert old in section
+    config_path = tmp_path / "jvlink.toml"
+    config_path.write_text(
+        head + "\n[profit_report]\n" + section.replace(old, new), encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match=message):
+        ProfitReportProfile.from_toml(config_path)
+    # Every retrieval mode loads this configuration, so it must not depend on the section.
+    assert JVLinkConfig.from_toml(config_path).race_day_automation is not None
+
+
+def test_the_profit_report_and_the_automation_are_optional_independently(tmp_path: Path) -> None:
+    source = Path(__file__).parents[3] / "configs" / "jvlink.toml"
+    head, section = source.read_text(encoding="utf-8").split("\n[profit_report]\n")
+    config_path = tmp_path / "jvlink.toml"
+    config_path.write_text(head + "\n", encoding="utf-8")
+    assert ProfitReportProfile.from_toml(config_path) is None
+
+    without_automation = head.split("\n[race_day_automation]\n")[0]
+    config_path.write_text(f"{without_automation}\n[profit_report]\n{section}", encoding="utf-8")
+    assert JVLinkConfig.from_toml(config_path).race_day_automation is None
+    assert ProfitReportProfile.from_toml(config_path) is not None
 
 
 def test_race_day_automation_accepts_equal_waits(tmp_path: Path) -> None:

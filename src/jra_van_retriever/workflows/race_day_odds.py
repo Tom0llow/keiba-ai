@@ -346,6 +346,14 @@ class RaceDayOddsRetriever:
         changed = effective_starts(self._archive.tc_rows(key_prefix), card_starts)
         return replan(self._unfinished(plans, key_prefix), changed)
 
+    def starts(self, race_date: date) -> dict[str, datetime]:
+        """Return each race's start: the announced time, or the race card's without a change."""
+        card_starts = {
+            plan.race_key.race_id: plan.scheduled_start_at for plan in self.plans(race_date)
+        }
+        rows = self._archive.tc_rows((f"{race_date:%Y}", f"{race_date:%m%d}"))
+        return card_starts | effective_starts(rows, card_starts)
+
     def is_late(self, plan: CapturePlan, at: datetime) -> bool:
         """Return whether a run would only record the capture as late at this time."""
         return is_capture_late(plan.planned_at, at, self._profile.late_tolerance_seconds)

@@ -68,6 +68,37 @@ class RaceDayAutomationProfile:
 
 
 @dataclass(frozen=True)
+class ProfitReportProfile:
+    """Files of the daily profit notice (ADR-066): the ledger and its own notice address."""
+
+    purchase_ledger: Path
+    webhook_url_file: Path
+
+    @classmethod
+    def from_toml(cls, config_path: Path) -> ProfitReportProfile | None:
+        """Load ``[profit_report]`` of the JVLink configuration, or None without the section.
+
+        ``JVLinkConfig`` does not read it, so a mistake in it never stops a retrieval.
+        """
+        name = "profit_report"
+        resolved = config_path.expanduser().resolve()
+        config = load_toml(resolved)
+        if config.get(name) is None:
+            return None
+        section = _require_table(config, name)
+        if section.keys() - {field.name for field in fields(cls)}:
+            raise ValueError(f"[{name}] contains unsupported settings")
+        return cls(
+            **{
+                field.name: resolve_path(
+                    resolved, section.get(field.name), field=f"[{name}].{field.name}"
+                )
+                for field in fields(cls)
+            }
+        )
+
+
+@dataclass(frozen=True)
 class HistoricalOddsBatch:
     """Fixed year range for weekly historical odds retrieval."""
 
@@ -256,13 +287,22 @@ def _load_race_day_automation(
 
 def race_day_tc_profile() -> JVLinkProfile:
     """Return the fixed 0B14-only profile used before race-day time points."""
+    return _realtime_profile("0B14")
+
+
+def race_day_payout_profile() -> JVLinkProfile:
+    """Return the fixed 0B12-only profile for a date's provisional payouts (ADR-066)."""
+    return _realtime_profile("0B12")
+
+
+def _realtime_profile(data_spec: str) -> JVLinkProfile:
     return JVLinkProfile(
         normal_update=False,
         setup_update=False,
         realtime_update=True,
         normal_data_specs=frozenset(),
         setup_data_specs=frozenset(),
-        realtime_data_specs=frozenset({"0B14"}),
+        realtime_data_specs=frozenset({data_spec}),
     )
 
 

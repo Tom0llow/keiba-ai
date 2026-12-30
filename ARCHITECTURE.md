@@ -236,6 +236,7 @@ ADR-032 Amendment 2（ADR-037）により、`prediction_offset_minutes`がある
 | progress/raw_observation.py | 指定日の`NL_RA_RACE`のキー・区分・発走時刻の読取。 |
 | workflows/race_day_automation.py | ADR-059の`race-day run`の1回の実行。復旧、出馬表の更新、開催日の判定、`JVLinkAgent.exe`を待つこと、停止と再開、完了の判定、通知の種類と再送。取得・時計・待機・通知は引数で受け取る。 |
 | progress/race_day_state.py | 1日の状態と最後に成功した更新（`refresh.json`）のJSONの原子的な保存と読込。読めないファイルは`.invalid`へ退避する。 |
+| workflows/race_day_payouts.py | ADR-066の速報の払戻（`0B12`）を、日付のキーで一時フォルダーのDBへ取り、払戻の行と取りやめのレースを`race-day/payouts-<YYYYMMDD>.json`へ保存して読む。raw DBは変えない。 |
 | acquisition/windows_process.py | `tasklist`による、イメージ名のプロセスの有無の確認。わからない場合は例外とする。 |
 
 ADR-059の自動の実行は、`scripts/race-day/`のタスクの定義に従ってWindowsのタスクスケジューラが5分ごとに起動する。
@@ -426,7 +427,7 @@ ADR-043の購入方策のバックテストは、ADR-035のPLの評価の予測�
 | 所有者 | 責務 |
 | --- | --- |
 | betting/policy.py | 買い目の候補、期待受取倍率、ケリーの比と要求額、レースと暦年の上限（呼出し側が渡すレースと年の使用額を差し引く。ADR-046）による比例の縮小と100円単位の切り捨て、freeze・`race_id`の順の処理とレースごとの結果（購入・候補なし・枠の不足）、頭数による複勝の確率の選択、`sizing`による独立・同時ケリーの選択と`race_id`ごとの`RaceOutcomeDistribution`の取得・候補確率の照合。I/Oなし。 |
-| betting/settlement.py | 1レースの買い目を、確定の払戻（同着は行どおり）と返還馬の返還で精算する。 |
+| betting/settlement.py | 1レースの買い目を、確定の払戻（同着は行どおり）と返還馬の返還で精算する。ADR-066の`settle_purchase`は、台帳の購入1点を8券種で精算し、特払い・不成立・払戻のない券種では失敗する。 |
 | evaluation/betting_metrics.py | 暦年と全test年の購入額・受取額・回収率・収支・的中率・最大ドローダウン・最大連敗・レースごとの累積収支、購入レースを単位とするbootstrapの回収率の区間、券種別の集計。 |
 | serialization/betting_inputs.py | PLの予測の検査（候補用の投影は`finish_position`を読まない、確率の範囲・順序・レース内の和）、ADR-044の合成の当てはめ用の投影と年ごとのレース・除外の数への整形、`card_entrants`による馬番の対応、ADR-042と同じ規則のfreezeのO1の単勝・`place_mid`・`OddsLow`・`OddsHigh`の気配。 |
 | betting/methods.py | ADR-044の4方法の名前と順序、ADR-044決定4の方法の選択（比較の年、定額の回収率の整数での比較、同点・0円・使えない方法の規則）。標準ライブラリだけ、I/Oなし。 |
@@ -449,6 +450,8 @@ ADR-053は、バックテストの設定とreportの任意の`sizing`（省略�
 | experiments/betting_estimator.py | reportの方法・年ごとの定額の検査と、記録された選択の再計算による照合、`T`の当てはめ（バックテストの`fit_year_estimators`）と方法の選択、成果物の記録の組立、書いた成果物の推定値の照合。I/Oなし。 |
 | experiments/bet_proposal.py | 公開された`prediction.json`の検査、freezeのO1の気配とバックテストと同じ照合・確率・候補、台帳の確認時刻の検査とレース・年の実購入額を差し引いた方策の参考額（0円に縮小した買い目も残す）、`ev_race_proposal`（format_version 2、台帳の識別と残りの枠を含む）のpayloadとJSON。I/Oなし。 |
 | betting/purchase_ledger.py | ADR-046の台帳`purchase_ledger`の厳密な解析（見出し・購入と確認の行・`race_id`・券種ごとの組合せ・100円単位・時刻の順）、追記のバイト列、`--bet`の解析、レースと開催日の年の使用額、確認の要求時刻。標準ライブラリだけ、I/Oなし。 |
+| serialization/ticket_payouts.py | 確定か速報の払戻の1行から、台帳の8券種の払戻（100円あたりの円）、返還の馬・枠・同枠、特払いと不成立の券種への変換（ADR-066）。I/Oなし。 |
+| betting/profit.py | 台帳の購入と払戻から、1日とその年の購入額・受取額・レース数の集計。確定を速報より優先し、未確定と精算できないレースを除いて別に数える（ADR-066）。I/Oなし。 |
 
 ## CLI
 
@@ -483,6 +486,9 @@ ADR-060の`datamart build-asof`はcli/asof_datamart.pyが、固定snapshotの7�
 `--retrieve --mode=race-day-odds`は、予測用の取得の公開のために`SnapshotBuilder.update_race`をpublisherとして渡す。
 `race-day run`（cli/race_day.py、ADR-059）も同じpublisherを渡し、出力を`<jvlink_runtime_dir>/race-day/logs/`の日ごとのログへ書く。
 通知はcli/notification.pyが、リポジトリの外のファイルにあるDiscordのWebhookへ送る。URLは画面・ログ・例外に出さない。
+ADR-066の収支の通知は、`race-day run`がその日の取得の処理を終えた後に、cli/profit_report.pyが行う。raw DBの払戻、保存した速報、台帳を読み、
+その日とその年の合計だけを、取得の通知とは別のWebhookへ送る。送った値を`race-day/profit.json`に置き、変わったときだけ更新を送る。
+失敗しても`race-day run`の終了コードは変えない。`[profit_report]`は`ProfitReportProfile.from_toml`だけが読み、`JVLinkConfig`は読まない。`race-day report-profit`は、同じ文面を標準出力へ出すだけである。
 ADR-062の`model predict-stages-yearly`と`model evaluate-stages`はcli/stage_models.pyが、configuration/stage_models.pyで合成した`configs/stage_models/`の設定を読む。前者は、SHA-256で固定したdatamartの特徴量と、最後の購入年より前のラベルだけを読み、`predictions.parquet`（と、古いオッズの版の`delayed_predictions.parquet`）・`manifest.json`を公開する。後者は、予測とdatamartをSHA-256で照合し、`score_years`のラベルだけを開いて`report.json`を公開する。どちらも損失を標準出力・進捗に出さない。出力・進捗・終了コードの規則は`build-reference`と同じである。importとhelpは、設定・計算のモジュールとLightGBMを読まない。
 `model evaluate-pl`はcli/pl_evaluation.pyが、configuration/pl_evaluation.pyで合成した`configs/pl_evaluation/`の
 設定と`processed_root`を読み、datamart manifestの`snapshot_id`で固定snapshotの`NL_RA_RACE`を期間・venue限定で

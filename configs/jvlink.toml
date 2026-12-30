@@ -129,3 +129,10 @@ agent_wait_seconds = 180
 retry_wait_seconds = [5, 30, 60]
 # The file holds only the Discord webhook URL. Keep it outside the repository.
 webhook_url_file = "~/.keiba-ai/discord-webhook-url"
+
+# Daily profit notice of the recorded purchases (ADR-066). To turn it off, remove the whole
+# section: its keys without the header would break the section above and stop the captures.
+[profit_report]
+purchase_ledger = "../data/purchases/ledger.jsonl"
+# A webhook of its own: this notice never goes to the channel above. Keep it outside the repository.
+webhook_url_file = "~/.keiba-ai/discord-profit-webhook-url"

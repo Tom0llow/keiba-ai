@@ -1,4 +1,4 @@
-"""Settle policy-selected bets from finalized B3 payout observations."""
+"""Settle policy-selected bets (ADR-043) and recorded purchases (ADR-066) from payout rows."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from models.betting.policy import Bet
+from models.betting.purchase_ledger import Purchase
 from models.serialization.final_odds_observations import BetType as PayoutType
 from models.serialization.final_odds_observations import RacePayouts
+from models.serialization.ticket_payouts import TicketPayouts
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,48 @@ def settle_bets(bets: Sequence[Bet], payouts: RacePayouts) -> tuple[SettledBet, 
     return tuple(settled)
 
 
+class UnsettleablePurchase(ValueError):
+    """A purchase whose receipt the stored payouts do not determine."""
+
+
+@dataclass(frozen=True)
+class PurchaseReceipt:
+    """Hold the payout and the refund of one recorded purchase in yen."""
+
+    payout_yen: int
+    refund_yen: int
+
+
+def settle_purchase(purchase: Purchase, payouts: TicketPayouts) -> PurchaseReceipt:
+    """Return what one recorded purchase of the race returned.
+
+    A dead heat pays every selection that has its own payout, so it needs no special rule.
+
+    Raises:
+        UnsettleablePurchase: If the bet type has a special payout, has no valid result or
+            paid nobody; a person must then check the race.
+    """
+    bet_type = purchase.bet_type
+    if bet_type in payouts.unsettleable:
+        raise UnsettleablePurchase(f"{bet_type} has a special payout or no valid result")
+    if _is_refunded(purchase, payouts):
+        return PurchaseReceipt(payout_yen=0, refund_yen=purchase.stake_yen)
+    paid = payouts.paid[bet_type]
+    if not paid:
+        raise UnsettleablePurchase(f"{bet_type} has no payout in this race")
+    # The ledger accepts only multiples of 100 yen.
+    return PurchaseReceipt(purchase.stake_yen // 100 * paid.get(purchase.selection, 0), 0)
+
+
+def _is_refunded(purchase: Purchase, payouts: TicketPayouts) -> bool:
+    numbers = set(purchase.selection.split("-"))
+    if purchase.bet_type != "bracket_quinella":
+        return bool(numbers & payouts.refunded_horses)
+    return bool(numbers & payouts.refunded_brackets) or (
+        len(numbers) == 1 and numbers <= payouts.refunded_same_brackets
+    )
+
+
 def _payout_odds(payouts: RacePayouts, bet: Bet) -> float | None:
     payout_type: PayoutType = "win" if bet.bet_type == "win" else "place_mid"
     matches = [odds for horse, odds in payouts.paid[payout_type] if horse == bet.horse_number]
@@ -59,4 +103,10 @@ def _payout_odds(payouts: RacePayouts, bet: Bet) -> float | None:
     return matches[0] if matches else None
 
 
-__all__ = ["SettledBet", "settle_bets"]
+__all__ = [
+    "PurchaseReceipt",
+    "SettledBet",
+    "UnsettleablePurchase",
+    "settle_bets",
+    "settle_purchase",
+]

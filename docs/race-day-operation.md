@@ -31,6 +31,13 @@ race-day-oddsは、登録したタスクが自動で起動する（[ADR-059](dec
 uv run python src/main.py race-day test-notification
 ```
 
+収支の通知（[ADR-066](decisions/ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)）のために、収支専用のチャンネルのWebhookも作り、URLを`[profit_report]`の`webhook_url_file`のファイル（既定は`~/.keiba-ai/discord-profit-webhook-url`）に書いて、届くことを確かめる。次の書き方なら、URLが画面にもコマンドの履歴にも残らない（PowerShell 7）。
+
+```powershell
+Set-Content -NoNewline -Encoding ascii "$HOME\.keiba-ai\discord-profit-webhook-url" (Read-Host 'Webhook URL' -MaskInput)
+uv run python src/main.py race-day test-notification --profit
+```
+
 3. PCが自動でスリープしないようにする（`powercfg /change standby-timeout-ac 0`）。タスクは06:00にPCを起こすが、その後のスリープは防がない。
 4. 管理者として起動したPowerShellで、サービスの回復設定を入れ、タスクを登録する。
 
@@ -47,6 +54,7 @@ pwsh -NoProfile -File scripts/race-day/register-task.ps1
 - 今日の出馬表があり、**前日17:00以後に開始した**`latest`が成功していれば、出馬表は更新しない。17:00より前に開始した`latest`は数えないので、朝の更新で発走時刻が変わると、前日夜のsnapshotと食い違うことがある。
 - 開始・終了・停止・再開が通知される。**開催日の朝に開始の通知が来なければ異常である。** PCの電源、タスクの状態、ログを確かめる。
 - PCが別の理由で再起動しても、サインインを待たずに残りから続ける。このセッションでJV-Linkが動くかは、開催のない日に確かめておく。動かなければ、`-LogonType Interactive`で登録し直す（この場合、再起動の後はサインインするまで止まる）。
+- 最後のレースの後は、収支の通知が、収支のチャンネルへ届く（「収支の通知」の節）。
 - 取得の間は、`latest`、`preprocess rebuild`、ほかの取得モード、手動のrace-day-oddsは始まらない。
 
 | 通知 | 対応 |
@@ -77,7 +85,7 @@ Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main\.py r
 
 ## 前日の夜
 
-当日の取得の終了の通知（手で起動した場合は、race-day-oddsの最後の要約）を確かめてから、翌日の開催日のために`latest`を実行する。その日に開催がなければ、この確認は不要である。当日の朝の更新を省くため、17:00より後に始める。取得が終わる前に実行すると、何も変えずに終了コード1で終わる。開始・終了時刻と、新しく公開されたCURRENTのIDを控える。
+当日の取得の終了の通知（手で起動した場合は、race-day-oddsの最後の要約）を確かめてから、翌日の開催日のために`latest`を実行する。その日に開催がなければ、この確認は不要である。当日の朝の更新を省くため、17:00より後に始める。収支の通知を使う場合は、最後のレースの発走から20分以上たってから始める。それより早いと、`latest`がJV-Linkを使い、最後のレースの速報の払戻を取れないことがある（夏は、最後のレースが18:20〜18:30の日がある）。収支の通知が届くのを待つ必要はない。取得が終わる前に実行すると、何も変えずに終了コード1で終わる。開始・終了時刻と、新しく公開されたCURRENTのIDを控える。
 
 ```powershell
 $t0 = Get-Date; uv run python src/main.py --retrieve --mode=latest; $t1 = Get-Date; "$t0 -> $t1 ($(($t1 - $t0).TotalSeconds) s)"
@@ -187,6 +195,32 @@ uv run python src/main.py model record-purchases --ledger data/purchases/ledger.
 
 `race_id`は開催年月日（8桁）・競馬場コード・回次・日次・レース番号（各2桁）の16桁である（購入案・予測のログの`race_id`と同じ）。券種と組合せの書き方はREADME「実購入額を台帳に記録する」に従う。誤記は台帳を手で直し、検査に通ることを確かめる（直した後に確認だけを足すと`record-purchases`が検査する）。台帳を書く`record-purchases`は同時に1つだけ実行する。手で直すときは値だけを書き換えるか行を消し、キーの順序と区切り（`, `と`: `）、数値の書き方（`1000`）、改行（LF）を変えない（正確な規則はADR-046の決定1）。JSONの整形機能を使うと、台帳が`ledger_invalid`になり、以後の重賞が保留される。
 
+### 収支の通知
+
+`race-day run`が、開催日の取得の後に、台帳に記録した購入の収支を、その日とその年の合計で送る（ADR-066）。購入していない開催日も「購入なし」と届く。
+
+- **最終レースの発売締切の後に、`record-purchases`を1回実行する**（買っていなければ`--bet`なし）。払戻の速報がそろっていれば、5分以内に届く。
+- 記録や払戻がそろわなければ、18:50以後に「未確認」や「未確定」と書いて届く。その後に記録するか払戻が届き、その日の収支が変われば、「更新」が届く。19:00より後に記録した分は、翌朝06:00からの起動で届く。翌日が開催日なら、その日の最後のレースの後に届く。
+- 収支は手数料を含まない。未確定と精算できないレースは、件数と購入額だけを示し、収支に入れない。
+
+| 届いた内容・状態 | 対応 |
+| --- | --- |
+| 台帳の記録が未確認 | 買った馬券を記録する。買っていなければ`--bet`なしで確認だけを足す（この場合、更新は届かない） |
+| 未確定 | 待つ。確定の払戻は、開催の翌日以降の朝の更新で取り込まれ、更新が届く。土曜の分は、ふつう月曜の朝になる。その後も残るなら、台帳の`race_id`（競馬場・回次・日次・レース番号）の書き間違いを疑い、台帳を手で直して確認だけを足す |
+| 精算できない | 特払い・不成立か、発売のない券種の誤記である。JRAの発表と台帳を見比べ、手で計算する |
+| 台帳を読めない | `record-purchases`を`--bet`なしで実行し、表示された行を直す。直すと更新が届く |
+| 開催日の19:00までに届かない | ログの`profit report:`の行を見る。`not accepted`はWebhook（`test-notification --profit`で確かめる）、`state not saved`・`state not read`は`profit.json`かディスクの空き、`failed`はその下のtraceback（raw DBが使用中、`[profit_report]`の誤りなど）、`skipped`は別の`race-day run`が原因である。直れば、次の起動が送る。`payouts not retrieved`は送らない原因ではない（18:50以後に「未確定」と書いて届く） |
+
+収支の通知を止めるには、`configs/jvlink.toml`の`[profit_report]`を、見出しから最後の行まで消す。見出しだけを消すと、残った行が前のsectionの誤りになり、取得も始まらない。
+
+届いた値を確かめるときは、同じ計算の結果を画面に出す（送信はしない）。
+
+```powershell
+uv run python src/main.py race-day report-profit --date <開催日>
+```
+
+夏の、最後のレースが18:20〜18:30の日は、18:50までの間に`record-purchases`を実行する。過ぎると「未確認」と書いて届く。
+
 ## 当日の流れと所要時間の目安
 
 前日の夜に`latest`を完了してsnapshotのIDを控え、当日は次の順序で進める。
@@ -199,6 +233,7 @@ uv run python src/main.py model record-purchases --ledger data/purchases/ledger.
   -> 購入案の常駐CLI
   -> 最初の重賞の前に（遅くとも発売締切までに）購入の記録または確認（record-purchases。未記録の購入がなければ--betなし）
   -> 各重賞の発売締切の後、次の重賞の発売締切までに購入の記録または確認
+  -> 最終レースの発売締切の後に購入の記録または確認（収支の通知のため）
 ```
 
 台帳の最新の確認が当日0時（JST）より前なら（前日に作った場合や、前の開催日に最後に確認した場合を含む）、当日の確認がないと最初の重賞から`ledger_unconfirmed`で保留される。詳細は「購入の記録と確認」に記す。
