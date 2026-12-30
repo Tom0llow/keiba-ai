@@ -132,15 +132,18 @@ Before a significant or durable architectural change:
 
 ## 7. Agent roles, Git safety, and the trust boundary
 
-Claude Code and Codex collaborate under ADR-031 and
+Claude Code and Codex collaborate under ADR-031, ADR-067, and
 `docs/rules/agent-collaboration.md`:
 
-- Claude Code designs, coordinates, verifies, reviews, and performs every Git
-  and GitHub write for agent work through the `keiba-ai-agent` GitHub App
-  identity (`cc-task` skill).
-- Codex implements approved plans and findings inside `.worktrees/<task-id>/`
-  (`implement-plan` skill) and performs read-only reviews. Codex never mutates
-  Git state, uses `gh`, or accesses the network.
+- Claude Code investigates, plans, coordinates, verifies, reviews, and performs
+  every Git and GitHub write for agent work through the `keiba-ai-agent` GitHub
+  App identity (`cc-task` skill).
+- Codex, when it is available, implements plans and findings inside
+  `.worktrees/<task-id>/` (`implement-plan` skill) and performs read-only
+  reviews. Codex never mutates Git state, uses `gh`, or accesses the network.
+  When it is unavailable, Claude Code does its steps without asking.
+- The human owner is involved at two points: confirming the direction before the
+  plan, and reviewing the PR. The phases between them run without asking.
 - Only the human owner approves and merges PRs, on GitHub.
 
 Before editing, inspect:
@@ -152,6 +155,9 @@ git status --short --branch
 Never use destructive cleanup, force-push, rewrite published history, or discard
 pre-existing work. Outside the `cc-task` lifecycle, do not commit, push, merge,
 rebase, create a branch or tag, or open a PR without explicit user instruction.
+A request to work on an Issue, or to implement or fix something non-trivial,
+starts that lifecycle and authorizes its commits, its pushes to
+`agent/<task-id>`, and its PR once the direction is confirmed.
 
 The trust boundary is enforced on GitHub: the `main` rulesets require an
 up-to-date PR with passing `Quality` and `Test` and code-owner approval of the

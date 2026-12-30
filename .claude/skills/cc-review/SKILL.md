@@ -1,59 +1,61 @@
 ---
 name: cc-review
-description: Independently review the task diff with a fresh Claude reviewer subagent and a read-only Codex review, then adjudicate findings into .handoff/<task-id>/review-<n>.md. Use as the review phase of cc-task.
+description: Independently review the task diff with a fresh Claude reviewer subagent and a read-only Codex review (or a second Claude subagent when Codex is unavailable), then adjudicate findings into .handoff/<task-id>/review-<n>.md. Use as the review phase of cc-task.
 ---
 
 # Dual Independent Review
 
 Two reviewers with no implementation context look at the complete diff. Claude
-then validates every finding; reviewers can be wrong.
+Code then validates every finding; reviewers can be wrong, and so can the
+author.
 
 ## 1. Fix the review target
 
-- Before the PR exists: the worktree diff against `origin/main`
-  (`git -C "$WT" diff origin/main`, after `git add --intent-to-add --all`).
-- After the PR exists: the committed diff at the exact head
-  (`git -C "$WT" diff origin/main...HEAD`), recording `git rev-parse HEAD`.
+The review runs before `cc-ship` commits, so the target is always the worktree
+against its merge base with `origin/main`. This covers commits of earlier
+rounds, uncommitted changes, and new files, and leaves out changes that other
+PRs merged meanwhile. Record the HEAD SHA with it:
+
+```bash
+git -C .worktrees/<task-id> add --all
+git -C .worktrees/<task-id> rev-parse HEAD
+git -C .worktrees/<task-id> diff --merge-base origin/main
+```
 
 Always review the complete diff, not only the latest round's changes.
 
 ## 2. Run both reviewers in parallel
 
-- **Claude**: launch the `reviewer` subagent (`.claude/agents/reviewer.md`)
-  with the worktree path, the plan path, and the diff command. It must not see
-  earlier review files or Codex's implementation reports.
-- **Codex** (Bash tool, `run_in_background: true`):
-
-  Use the higher of the plan tier and `standard`, then set `CODEX_MODEL` and
-  `CODEX_EFFORT` from its row in section 8 of
-  `docs/rules/agent-collaboration.md` before running.
+- **Reviewer A**: launch the `reviewer` subagent (`.claude/agents/reviewer.md`).
+- **Reviewer B**: Codex when it is available. Use the higher of the plan tier and
+  `standard`, take `<codex-model>` and `<codex-effort>` from its row in section 8
+  of `docs/rules/agent-collaboration.md`, and run in the background:
 
   ```bash
-  codex exec -C "$WT" -s read-only -c 'windows.sandbox="unelevated"' \
-    -m "$CODEX_MODEL" \
-    -c "model_reasoning_effort=\"$CODEX_EFFORT\"" \
-    -o "$HANDOFF/codex-review-$ROUND.md" \
-    "Review the changes in this worktree against origin/main (include uncommitted and intent-to-add files). Read-only. Follow .agents/skills/review-rubric/SKILL.md. The approved plan is $HANDOFF/plan.md; also report unmet acceptance criteria. Prefix finding IDs with CX-." \
-    < /dev/null
+  codex exec -C .worktrees/<task-id> -s read-only -c 'windows.sandbox="unelevated"' -m <codex-model> -c 'model_reasoning_effort="<codex-effort>"' -o .handoff/<task-id>/codex-review-<n>.md "Review the output of git diff --merge-base origin/main in this worktree, which includes uncommitted and new files. Read-only. Follow .agents/skills/review-rubric/SKILL.md. The plan is ../../.handoff/<task-id>/plan.md; also report unmet acceptance criteria. Prefix finding IDs with CX-." < /dev/null
   ```
 
-  A Codex review succeeds only when its exit code is 0,
-  `codex-review-$ROUND.md` exists and is non-empty, and no line starting with
-  `ERROR:` turns out, on inspection, to be a Codex-level error (usage limit,
-  `model_not_found`, request, or configuration error) rather than output of a
-  command Codex ran. A usage-limit or `model_not_found` error stops the task
-  and goes to the human; do not fall back to another tier or model. For any
-  other failed run, inspect the output. It may be rerun once in the same review
-  round without using a fix round; delete the stale output file before
-  rerunning:
+  Judge the run by the result table in section 8. When Codex is unavailable or
+  fails, launch a second fresh `reviewer` subagent instead, without asking the
+  human and without using a fix round.
 
-  ```bash
-  rm -f "$HANDOFF/codex-review-$ROUND.md"
-  ```
+Every reviewer covers the complete diff. The focus only sets where a subagent
+digs deepest:
+
+| Reviewer | ID prefix | Focus |
+| --- | --- | --- |
+| A | `REV-A-` | Correctness, data and state integrity, time ordering and leakage, failure handling |
+| B, Codex | `CX-` | none |
+| B, subagent | `REV-B-` | Acceptance criteria, public and persisted contracts, architecture and ADRs, security, test effectiveness, documentation |
+
+Give a subagent only the relative worktree path (`.worktrees/<task-id>`), the
+plan path, the diff command, its ID prefix, and its focus. Do not pass earlier review files, implementation or
+verification reports, or your own conclusions. Do not edit the worktree while
+reviewers run.
 
 ## 3. Adjudicate
 
-For every finding from either reviewer:
+For every finding:
 
 1. Trace the code path and confirm the issue against the current diff.
 2. Merge duplicates. When both reviewers independently report the same issue,
@@ -63,22 +65,26 @@ For every finding from either reviewer:
    the PR body under Risks / Notes and propose it as a GitHub Issue candidate,
    section 9 of `docs/rules/agent-collaboration.md`).
 
-Write `$HANDOFF/review-$ROUND.md`, using the selected tier and the `model:`
-and `reasoning effort:` values printed in the Codex run's output header:
+Never reject or defer a finding because fixing it is inconvenient: the human no
+longer sees findings before the PR, so the PR body must show every rejected or
+deferred P0-P2 with its reason.
+
+Write `.handoff/<task-id>/review-<n>.md`:
 
 ```text
-Target: <diff command> @ <HEAD SHA or "uncommitted">
+Target: git diff --merge-base origin/main @ <HEAD SHA> plus uncommitted changes
 Plan: <plan path>
-Codex: <tier> / <model> / <effort>
+Reviewers: REV-A and <CX: tier / model / effort | REV-B: why Codex was unavailable>
 
 ID | Severity | Location | Decision | Summary / evidence
-REV-1 | P1 | src/x.py:10-20 | fix | ...
+REV-A-1 | P1 | src/x.py:10-20 | fix | ...
 CX-2 | P2 | ... | reject | ...
 ```
 
 ## 4. Outcome
 
 - Any `fix` decision -> `cc-implement` with this file as the findings, then
-  repeat this skill on the complete diff. At most two fix rounds; then stop and
-  report to the human.
-- No `fix` decisions -> proceed to `cc-ship`.
+  repeat this skill on the complete diff with new reviewers. At most two fix
+  rounds; then stop and report to the human if a P0-P2 is still open, or `defer`
+  the remaining P3s and continue.
+- No `fix` decisions -> continue to `cc-ship` in the same turn.

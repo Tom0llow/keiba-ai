@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: N/A
 - Supersedes: N/A
-- Superseded by: N/A
+- Superseded by: [ADR-067](ADR-067-run-tasks-to-pr-without-stops-and-use-codex-when-available.md)（決定1のうち、Issue候補を示す時点のみ。READYの報告でまとめて示す）
 
 ---
 

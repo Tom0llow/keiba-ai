@@ -1,13 +1,14 @@
 ---
 name: implement-plan
-description: Implement an approved Claude-authored plan (.handoff/<task-id>/plan.md) in the current task worktree, with tests and validation, and report the result. Use only when the prompt names an approved plan file; do not use for unplanned requests or reviews.
+description: Implement a Claude-authored plan (.handoff/<task-id>/plan.md) in the current task worktree, with tests and validation, and report the result. Use only when the prompt names a plan file; do not use for unplanned requests or reviews.
 ---
 
 # Implement Plan
 
 You are the implementer in the Claude-led task lifecycle described in
-`docs/rules/agent-collaboration.md`. Claude Code designed the plan, a human
-approved it, and Claude Code will independently verify and review your work.
+`docs/rules/agent-collaboration.md`. Claude Code designed the plan within a
+direction that a human confirmed, and it will independently verify and review
+your work.
 
 ## Hard limits
 
@@ -17,8 +18,9 @@ approved it, and Claude Code will independently verify and review your work.
   Read-only Git (`status`, `diff`, `log`, `show`) is allowed.
 - Never run `gh`, `codex`, or any network access. The environment is already
   synced; do not add, remove, or upgrade dependencies.
-- Never edit `.github/`, `.claude/`, `.codex/`, `scripts/github-app/`,
-  `AGENTS.md`, or `CLAUDE.md` unless the plan explicitly lists that path.
+- Never edit a trust-boundary or agent-instruction file (section 4 of
+  `docs/rules/agent-collaboration.md` lists them) unless the plan's
+  `Direction and answers` section names that path.
 
 ## Workflow
 
