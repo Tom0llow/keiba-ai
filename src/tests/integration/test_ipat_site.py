@@ -214,6 +214,7 @@ def test_known_messages_before_the_form_are_passed(
         ({"scratched": 7}, "cannot be selected"),
         ({"box": True}, "another method"),
         ({"deposit": 600}, "deposit on the site is smaller"),
+        ({"forgets_total": True}, "total could not be entered"),
         ({"message": "ただいまメンテナンス中です"}, "unknown message"),
         ({"native_dialog": True}, "unknown message"),
         ({"popup": True}, "opened another page"),
@@ -416,8 +417,8 @@ def test_a_stop_at_the_question_buys_nothing(
 ) -> None:
     ask = ipat_site.IpatSite.ask_to_send
 
-    def ask_and_stop(driver: ipat_site.IpatSite) -> None:
-        ask(driver)
+    def ask_and_stop(driver: ipat_site.IpatSite, within_seconds: float) -> None:
+        ask(driver, within_seconds)
         desk.journal.stop("a person")
 
     monkeypatch.setattr(ipat_site.IpatSite, "ask_to_send", ask_and_stop)
@@ -478,8 +479,8 @@ def test_ok_is_not_pressed_on_a_question_that_changed(
     site.scenario = scenario
     ask = ipat_site.IpatSite.ask_to_send
 
-    def ask_and_change(driver: ipat_site.IpatSite) -> None:
-        ask(driver)
+    def ask_and_change(driver: ipat_site.IpatSite, within_seconds: float) -> None:
+        ask(driver, within_seconds)
         driver._page.evaluate(change)
 
     monkeypatch.setattr(ipat_site.IpatSite, "ask_to_send", ask_and_change)
@@ -490,6 +491,164 @@ def test_ok_is_not_pressed_on_a_question_that_changed(
     summary = _summary(result)
     assert (summary["outcome"], summary["reason"]) == (outcome, reason)
     assert (len(site.sent), desk.outcomes) == (arrived, [outcome])
+
+
+def _click_like_a_person(driver: ipat_site.IpatSite, button: str) -> None:
+    # The mouse of Playwright makes events that the page cannot tell from those of a person.
+    box = driver._page.locator(button).bounding_box()
+    assert box is not None
+    driver._page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    driver._page.keyboard.press("Enter")
+    driver._page.wait_for_timeout(300)
+
+
+@pytest.mark.parametrize(
+    ("step", "button", "questions"),
+    [
+        ("prepare", "#list button:text-is('購入する')", 0),
+        ("ask_to_send", "#dialog button.btn-ok", 1),
+    ],
+)
+def test_a_person_at_the_window_cannot_buy_past_the_record(
+    desk: Desk,
+    site: FakeVotingSite,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    button: str,
+    questions: int,
+) -> None:
+    original = getattr(ipat_site.IpatSite, step)
+    after_the_click: list[tuple[int, int]] = []
+
+    def do_and_click(driver: ipat_site.IpatSite, *args: object) -> object:
+        result = original(driver, *args)
+        _click_like_a_person(driver, button)
+        shown = driver._page.locator("#dialog:visible").count()
+        after_the_click.append((shown, len(site.sent)))
+        return result
+
+    monkeypatch.setattr(ipat_site.IpatSite, step, do_and_click)
+
+    result = desk.run()
+
+    # The click neither opened the question nor answered it; the system's own press did.
+    assert result.exit_code == 0, result.output
+    assert after_the_click == [(questions, 0)]
+    assert (len(site.sent), site.signed_out) == (1, 1)
+
+
+@pytest.mark.parametrize("change", [BUSY, ALERT, COVER], ids=["busy", "alert", "covered"])
+def test_the_purchase_button_is_pressed_in_time_and_in_sight_only(
+    desk: Desk, site: FakeVotingSite, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    # The worst case: a site that sells without asking, so only this press could be stopped.
+    site.scenario = {"sells_at_once": True}
+    prepare = ipat_site.IpatSite.prepare
+
+    def prepare_and_change(driver: ipat_site.IpatSite, total_yen: int) -> object:
+        shown = prepare(driver, total_yen)
+        driver._page.evaluate(change)
+        return shown
+
+    monkeypatch.setattr(ipat_site.IpatSite, "prepare", prepare_and_change)
+
+    result = desk.run()
+
+    assert result.exit_code == 1, result.output
+    summary = _summary(result)
+    assert (summary["outcome"], summary["reason"]) == ("not_accepted", "button_not_pressed")
+    assert (site.sent, desk.outcomes) == ([], ["not_accepted"])
+
+
+def test_a_message_that_opens_just_before_the_press_prevents_it(
+    desk: Desk, site: FakeVotingSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    look = ipat_site.IpatSite._left_known_page
+    send = ipat_site.IpatSite.send
+
+    def look_then_alert(driver: ipat_site.IpatSite) -> bool:
+        left = look(driver)
+        # From here on nothing but the press itself can notice the message.
+        driver._page.evaluate(ALERT)
+        return left
+
+    def send_with_alert(driver: ipat_site.IpatSite, within_seconds: float) -> object:
+        monkeypatch.setattr(ipat_site.IpatSite, "_left_known_page", look_then_alert)
+        return send(driver, within_seconds)
+
+    monkeypatch.setattr(ipat_site.IpatSite, "send", send_with_alert)
+
+    result = desk.run()
+
+    assert result.exit_code == 1, result.output
+    summary = _summary(result)
+    assert (summary["outcome"], summary["reason"]) == ("not_accepted", "question_changed")
+    assert site.sent == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="purchases run on Windows only")
+def test_a_page_that_hangs_after_ok_ends_the_run_as_unknown(
+    desk: Desk, site: FakeVotingSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site.scenario = {"hangs_after_sale": True}
+    send = ipat_site.IpatSite.send
+
+    def send_with_little_time(driver: ipat_site.IpatSite, within_seconds: float) -> object:
+        # Well below the step timeout, which would otherwise end some of the calls first.
+        monkeypatch.setattr(ipat_site, "_HANG_SECONDS", 1.0)
+        return send(driver, within_seconds)
+
+    monkeypatch.setattr(ipat_site.IpatSite, "send", send_with_little_time)
+
+    _expect_unresolved(desk, "receipt_page_hung")
+
+    assert len(site.sent) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="purchases run on Windows only")
+def test_a_page_that_hangs_before_the_record_buys_nothing(
+    desk: Desk, site: FakeVotingSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prepare = ipat_site.IpatSite.prepare
+
+    def hang_and_prepare(driver: ipat_site.IpatSite, total_yen: int) -> object:
+        driver._page.evaluate("setTimeout(() => { for (;;) {} }, 0)")
+        monkeypatch.setattr(ipat_site, "_HANG_SECONDS", 1.0)
+        return prepare(driver, total_yen)
+
+    monkeypatch.setattr(ipat_site.IpatSite, "prepare", hang_and_prepare)
+
+    result = desk.run()
+
+    # Too much time is gone for a second try.
+    assert result.exit_code == 1, result.output
+    assert "the page stopped responding while entering the total" in " ".join(result.output.split())
+    assert (len(site.typed), site.sent, desk.outcomes) == (2, [], [])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="purchases run on Windows only")
+def test_signing_out_of_a_page_that_hangs_does_not_delay_the_second_try(
+    desk: Desk, site: FakeVotingSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wait = ipat_site.IpatSite._wait_for_runners
+    calls: list[float] = []
+
+    def hang_at_first(driver: ipat_site.IpatSite) -> None:
+        calls.append(time.monotonic())
+        if len(calls) == 1:
+            driver._page.evaluate("setTimeout(() => { for (;;) {} }, 0)")
+            # This wait has a time limit of its own, so the step ends before the page is given up.
+            driver._page.locator("#never").wait_for()
+        wait(driver)
+
+    monkeypatch.setattr(ipat_site.IpatSite, "_wait_for_runners", hang_at_first)
+    monkeypatch.setattr(ipat_site, "_LONGEST_SIGN_OUT_SECONDS", 1.0)
+
+    result = desk.run()
+
+    assert result.exit_code == 0, result.output
+    assert len(site.sent) == 1
+    assert calls[1] - calls[0] < 60
 
 
 def test_a_slow_sale_is_waited_for(desk: Desk, site: FakeVotingSite) -> None:
@@ -510,7 +669,7 @@ def test_signing_out_never_answers_a_late_question(site: FakeVotingSite) -> None
         driver._page.set_default_timeout(200)
         # Interrupted here, the question appears while the session is being ended.
         with pytest.raises(SiteError):
-            driver.ask_to_send()
+            driver.ask_to_send(2.0)
         assert driver.sign_out() is False
         driver._page.wait_for_timeout(1_000)
 

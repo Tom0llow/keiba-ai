@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -11,6 +12,8 @@ from models.betting.purchase_ledger import JST, LedgerBetType, LedgerError, pars
 
 # The bet types that the ADR-063 rule can choose.
 ORDER_BET_TYPES: Final = ("win", "quinella", "quinella_place", "trio")
+# time.fromisoformat also takes forms such as 16-08, which it reads as 16:00 with an offset.
+_CLOCK_TIME: Final = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
 
 def race_key(race_id: str) -> str:
@@ -70,12 +73,9 @@ def parse_order(race_id: str, sales_close: str, bets: Sequence[str]) -> Purchase
     Raises:
         OrderError: If a part is invalid, a bet is repeated or there is no bet.
     """
-    try:
-        close = time.fromisoformat(sales_close)
-    except ValueError:
-        close = None
-    if close is None or len(sales_close) != 5:
+    if _CLOCK_TIME.fullmatch(sales_close) is None:
         raise OrderError("the sales close must be HH:MM (JST)")
+    close = time.fromisoformat(sales_close)
     if not bets:
         raise OrderError("an order needs at least one bet")
     parsed: list[OrderBet] = []

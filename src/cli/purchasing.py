@@ -316,8 +316,13 @@ def purchase_resolve(
                 # This also settles a record that a power cut left unreadable.
                 journal.finish(race, "not_accepted", now, by_person=True)
                 sent = {item.race_id: item for item in journal.sent_races()}[race]
-                # Bets that were bought by hand since then must stay in the ledger.
-                left = earlier == "accepted" and not missing_bets(sent, read_ledger(ledger))
+                # Bets that were bought by hand since then must stay in the ledger. An unreadable
+                # record names no bets; the person has just recorded what was really bought.
+                left = (
+                    earlier == "accepted"
+                    and bool(sent.bets)
+                    and not missing_bets(sent, read_ledger(ledger))
+                )
     except (ValueError, OSError, RuntimeError) as exc:
         _exit_failed(command, exc)
     typer.echo(f"ok: race {race} is settled; {'bets added to' if added else 'no change of'} ledger")

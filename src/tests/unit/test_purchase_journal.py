@@ -118,3 +118,12 @@ def test_the_first_stop_reason_is_kept(journal: PurchaseJournal) -> None:
     journal.stop("second")
 
     assert journal.stop_reason == "first"
+
+
+def test_a_stop_mark_that_cannot_be_read_still_stops(
+    journal: PurchaseJournal, tmp_path: Path
+) -> None:
+    journal.stop("why")
+    (tmp_path / "state" / "stopped").write_bytes(b"\xff")
+
+    assert journal.stop_reason == "the stop mark cannot be read"

@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Closes #67、Refs #57・#35・#36・#37
 - Supersedes: N/A
-- Superseded by: N/A（決定6の「その年の固定したPLモデル」は、[ADR-048](ADR-048-rebuild-and-retrain-once-a-year-after-the-last-race-day.md)の決定7が「その開催日に結び付いたPLモデル」に改めた）。[ADR-049](ADR-049-handle-race-day-start-time-changes.md)（置き換えなし。評価での時点のずれの扱いを加えるのみ）。[ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)（決定1の3連複の除外と決定7の接続の制限を、同ADRの経路には適用しない）
+- Superseded by: N/A（決定6の「その年の固定したPLモデル」は、[ADR-048](ADR-048-rebuild-and-retrain-once-a-year-after-the-last-race-day.md)の決定7が「その開催日に結び付いたPLモデル」に改めた）。[ADR-049](ADR-049-handle-race-day-start-time-changes.md)（置き換えなし。評価での時点のずれの扱いを加えるのみ）。[ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)（決定1の3連複の除外と決定7の接続の制限を、同ADRの経路には適用しない）。[ADR-065](ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)（「自動購入はしない」だけを改める）
 
 ---
 

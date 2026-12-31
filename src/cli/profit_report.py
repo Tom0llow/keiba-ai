@@ -292,7 +292,7 @@ class ProfitReporter:
             before = previous["receipt_yen"] - previous["purchased_yen"]
             lines.append(f"前の通知の収支 {_signed(before)}")
         if not confirmed:
-            lines.append("⚠️ 台帳の記録が未確認です。買った馬券があれば記録してください")
+            lines.append("⚠️ 台帳の記録が未確認です。手で買った馬券があれば記録してください")
         lines += [
             "",
             f"### {day.year}年の合計 ({_month_day(through)}まで)",

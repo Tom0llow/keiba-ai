@@ -212,6 +212,22 @@ def test_commands_left_to_the_human_are_not_allowed(prefix: str) -> None:
     assert {_decide(command) for command in commands} == {"prompt"}
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["run", "enable", "resume", "resolve", "register-credentials", "check-credentials"],
+)
+def test_purchase_commands_are_denied_in_both_shells(name: str) -> None:
+    # ADR-065: agents never operate the real voting site.
+    commands = [
+        f"uv run python {path} purchase {name}{options}"
+        for path in ("src/main.py", "'C:/a b/src/main.py'", r'"src\main.py"')
+        for options in ("", " --mode auto")
+    ]
+
+    assert {_decide(command) for command in commands} == {"deny"}
+    assert f"PowerShell(*main.py* purchase {name}*)" in _permission_rules("deny")
+
+
 @pytest.mark.parametrize("command", DANGEROUS_COMMANDS)
 def test_dangerous_commands_are_denied(command: str) -> None:
     assert _decide(command) == "deny"
@@ -231,6 +247,10 @@ def test_every_deny_rule_of_the_lifecycle_has_a_case_that_only_it_catches() -> N
         "git -C .worktrees/x grep -c foo src",
         "uv run --directory .worktrees/x pytest src/tests -k gh -q",
         "git push -u origin agent/20261229-foo",
+        # They only prevent purchases.
+        "uv run python src/main.py purchase stop",
+        "uv run python src/main.py purchase disable",
+        "uv run pytest src/tests/integration/test_purchase_cli.py",
     ],
 )
 def test_harmless_commands_are_not_denied(command: str) -> None:

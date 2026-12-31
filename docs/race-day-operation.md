@@ -251,7 +251,7 @@ uv run python src/main.py purchase run --mode dry-run --ledger <台帳の絶対�
   --race <race_id> --sales-close <締切 HH:MM> --bet win:03:100
 ```
 
-4. 買うときは`--mode auto`にする。**途中で確かめる画面は出ず、そのまま買う。** 締切の20秒前までにOKを押せなければ買わない。画面を見たいときは`--show-window`を付ける。開いた画面には触らない。**画面には購入限度額と受付番号が出るので、写しをチャットやIssueに載せない。** 買い目の間違いに気づいたら、窓を閉じるか、Ctrl+Cで止める。「購入する」を押す前なら買わない。押した後なら、買えたかどうかは不明になる（終了コード3）。結果は、Chromeを閉じた後に出る。閉じるのに1分ほどかかることがあるので、待つ。3分たっても終わらなければ、Ctrl+Cで止め、終了コードに従う。
+4. 買うときは`--mode auto`にする。**途中で確かめる画面は出ず、そのまま買う。** 締切の20秒前までにOKを押せなければ買わない。画面を見たいときは`--show-window`を付ける。開いた画面には触らない。合計金額が入ってからは、画面の中のクリックとキー操作は効かない。**画面には購入限度額と受付番号が出るので、写しをチャットやIssueに載せない。** 買い目の間違いに気づいたら、窓を閉じるか、Ctrl+Cで止める。「購入する」を押す前なら買わない。押した後なら、買えたかどうかは不明になる（終了コード3）。結果は、Chromeを閉じた後に出る。閉じるのに1分ほどかかることがあるので、待つ。画面が固まったときは、その段階が3分を超えると自動で止まる。5分たっても終わらなければ、Ctrl+Cで止め、終了コードに従う。
    `JRA showed a notice after signing in`と出たら、JRAの「重要なお知らせ」を読まずに閉じている。自分でログインして読む。約定の変更や、利用の制限の知らせのことがある。
 
 台帳は、どのcheckoutから実行するときも、同じ1つのファイルを絶対パスで指定する。収支の通知を使うなら、`configs/jvlink.toml`の`[profit_report]`の`purchase_ledger`と同じファイルにする。`race_id`は、予測のログか出馬表から写す。開催回と日の番号を間違えると、台帳に実在しないレースが残る。
@@ -272,13 +272,14 @@ uv run python src/main.py purchase run --mode dry-run --ledger <台帳の絶対�
 | 1、`ledger_incomplete` | 買ったレースが台帳にない | 台帳のパスを確かめる。正しければ、表示されたレースを`purchase resolve --outcome accepted`で足す |
 | 1、`unresolved_race` | 前のレースの結果が不明 | 下の手順で決着させる |
 | 1、`sign in by hand once` | 番号を送った後、投票画面が開かなかった。番号の誤りか、サイトの不調 | **そのまま繰り返さない。** 自分でブラウザーからログインして原因を確かめる。番号が違えば`register-credentials`で登録し直す |
-| 1、`stopped before the last button` | 確認の表示が出た後に、停止・締切・上限などの条件が崩れたか、OKを押せなくなった。買っていない | このレースは`already_sent`になる。ほかのレースは買える |
+| 1、`stopped before the last button` | 「購入する」かOKを押す前に、停止・締切・上限などの条件が崩れたか、ボタンを押せなくなった（画面の処理の詰まり、別の表示、ブラウザーの警告）。買っていない | このレースは`already_sent`になる。ほかのレースは買える |
 | 1、`the record of race ... cannot be read` | 停電などで送信の記録が壊れた | 投票履歴を確かめ、買えていた分を`record-purchases`で記録してから、`purchase resolve --outcome not-accepted` |
 | 1、`the browser was closed` | 「購入する」を押す前に、ブラウザーの窓が閉じられた。買っていない | 買い目を確かめてから、もう一度実行する |
 | 1、`the purchase list was not empty` | 購入予定リストに、別の買い目が残っていた。何も変えていない | 自分でログインし、リストを空にしてから、もう一度実行する |
 | 1、`differs from the order`・`closes sales earlier`・`is not on sale`・`cannot be selected` | 注文とサイトの内容が合わない。買っていない | `race_id`・`--sales-close`・買い目と、出走取消・発走時刻の変更を確かめる |
 | 1、`they would expose the credentials` | 番号が漏れるおそれのある環境変数がある。何もしていない | 表示された環境変数を消した窓で実行する |
 | 1、`no answer while`・`cannot start or has stopped` | サイトかChromeが答えなかった。買っていない | 締切に間に合えば、もう一度実行してよい |
+| 1、`the page stopped responding` | 画面が固まったので、3分で打ち切った。買っていない | 締切に間に合えば、もう一度実行してよい。表示の続きが`signing in`か`opening the bet form`なら、番号を送った後かもしれないので、先に自分でログインして確かめる |
 | 1、そのほか | 知らない画面などのため止まった。買っていない | 表示された内容を確かめる。同じ表示が続くなら、`--show-window`で様子を見る |
 | 1、`not_race_day` | 今日のレースではない | `race_id`の日付を確かめる |
 | 1、`the deposit on the site is smaller than the order` | 入金した額が足りない。買っていない | 入金を指示してから、もう一度実行する |
@@ -297,6 +298,8 @@ uv run python src/main.py purchase run --mode dry-run --ledger <台帳の絶対�
 | `receipt_differs`・`receipt_has_refused_bets` | 受付の内容が注文と違うか、一部が締切・取消だった |
 | `deposit_differs` | 入金した額の減り方が、合計金額と違った。2回買えているおそれがある。払戻が同時に入っただけのこともある |
 | `question_window_closed`・`receipt_window_closed` | 「購入する」を押した後に、ブラウザーの窓が閉じられた |
+| `button_not_pressed` | 「購入する」を時間内（2秒）に押せなかった後、画面を閉じられなかった。システムは押していない |
+| `question_page_hung`・`receipt_page_hung` | 「購入する」を押した後に、画面が固まったので、3分で打ち切った |
 | `question_gone` | 確認の表示が、システムが押す前に消えたか変わった。開いた画面で人が押したおそれがある |
 | `result_not_stored` | 結果を記録できなかった |
 

@@ -6,7 +6,7 @@
 - Related Issues/PRs: Closes #56、Refs #57・#36・#81
 - Supersedes: N/A（ADR-045の決定4の最後の項（年間の残りは常に`annual_budget_yen`）・決定4の待ちと保留の理由・決定5の
   format_version・`decision.outcome`・stdoutのキーを改める）
-- Superseded by: [ADR-049](ADR-049-handle-race-day-start-time-changes.md)（置き換えなし。繰上げの保留を加えるのみ）、[ADR-066](ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)（「外部への送信はしない」だけを改め、収支の合計を送る）
+- Superseded by: [ADR-049](ADR-049-handle-race-day-start-time-changes.md)（置き換えなし。繰上げの保留を加えるのみ）、[ADR-066](ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)（「外部への送信はしない」だけを改め、収支の合計を送る）、[ADR-065](ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)（「自動購入はしない」と、台帳を書くのは`record-purchases`だけとした点を改め、受け付けられた買い目を購入のコマンドも足す）
 
 ---
 

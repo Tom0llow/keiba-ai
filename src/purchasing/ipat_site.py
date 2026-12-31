@@ -7,8 +7,11 @@ its error messages, so none of its errors leaves this module.
 
 from __future__ import annotations
 
+import _thread
+import logging
 import os
 import re
+import threading
 import time as clock
 import unicodedata
 from collections.abc import Callable, Iterator
@@ -23,6 +26,7 @@ from models.betting.purchase_ledger import LedgerBetType
 from purchasing.credentials import IpatCredentials
 from purchasing.order import PurchaseOrder
 from purchasing.site import (
+    ButtonNotPressed,
     ListedBet,
     PurchaseList,
     QuestionChanged,
@@ -70,6 +74,49 @@ _DISCARD_TEXT: Final = "購入予定リストの内容をすべて破棄して"
 _EMPTY_TEXT: Final = "投票内容がありません"
 _RECEIVED_TEXT: Final = "お客様の投票を受け付けました"
 
+# Counts native messages inside the page. The press looks at the count in the same step, so a
+# message that opens just before it, and is dismissed meanwhile, cannot be overlooked.
+_COUNT_NATIVE_MESSAGES: Final = """(() => {
+  window.nativeMessages = 0;
+  for (const name of ["alert", "confirm", "prompt"]) {
+    const show = window[name];
+    window[name] = (...words) => { window.nativeMessages += 1; return show.apply(window, words); };
+  }
+})()"""
+
+# Keeps clicks and keys of a person away from the page, or lets them through again. From the
+# total on they could buy without a record. Closing the window still works.
+_SHIELD: Final = """(on) => {
+  window.personShield?.abort();
+  if (!on) return;
+  window.personShield = new AbortController();
+  const swallow = (event) => {
+    if (!event.isTrusted) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick",
+                      "auxclick", "touchstart", "touchend", "keydown", "keypress", "keyup"]) {
+    const options = {capture: true, passive: false, signal: window.personShield.signal};
+    window.addEventListener(type, swallow, options);
+  }
+}"""
+
+_ON_TOP: Final = """(button) => {
+  const box = button.getBoundingClientRect();
+  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  return top !== null && button.contains(top);
+}"""
+
+# Pressed inside the page, because the shield takes every other click for one of a person.
+_PRESS_PURCHASE: Final = f"""(buttons, latest) => {{
+  if (window.nativeMessages || buttons.length !== 1 || buttons[0].disabled) return false;
+  buttons[0].scrollIntoView({{block: "center"}});
+  if (!({_ON_TOP})(buttons[0]) || Date.now() > latest) return false;
+  buttons[0].click();
+  return true;
+}}"""
+
 # Compares the whole question and acts on it in one go. A click that waits for the button could
 # land on another message, or after the last check has lost its meaning.
 _ANSWER: Final = """(dialogs, [question, action, latest]) => {
@@ -81,21 +128,24 @@ _ANSWER: Final = """(dialogs, [question, action, latest]) => {
   // Somebody has answered already: the message may still be closing.
   if (document.querySelector(".ipat-loading")) return "sending";
   if (action === "withdraw") { dialogs[0].remove(); return "ready"; }
-  const box = button.getBoundingClientRect();
-  const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-  if (!top || !button.contains(top)) return "covered";
+  if (!(ON_TOP)(button)) return "covered";
+  if (action === "press" && window.nativeMessages) return "message";
   // A busy page gets here late.
   if (action === "press" && Date.now() > latest) return "late";
   if (action === "press") button.click();
   return "ready";
-}"""
+}""".replace("ON_TOP", _ON_TOP)
 
 _STEP_SECONDS: Final = 10.0
 _SENDING_SECONDS: Final = 60.0
 _SIGN_OUT_SECONDS: Final = 3.0
+_LONGEST_SIGN_OUT_SECONDS: Final = 15.0
 _POLL_SECONDS: Final = 0.2
 _SETTLE_SECONDS: Final = 0.5
 _FOREIGN_READINGS: Final = 5
+# More than any step takes. Without it a page that hangs would never give the locks back, because
+# Playwright waits without end for an answer to most of its questions.
+_HANG_SECONDS: Final = 180.0
 # The first four make Playwright write every typed text to the output or a file, DEBUGP even when
 # it is empty; the last one makes it use a browser on another machine.
 _UNSAFE_VARIABLES: Final = ("DEBUG", "DEBUGP", "PWDEBUG", "DEBUG_FILE", "SELENIUM_REMOTE_URL")
@@ -124,17 +174,55 @@ class IpatSiteSettings:
     headless: bool
 
 
+class _PageHungError(Exception):
+    """The page has not answered within the time limit."""
+
+
+@contextmanager
+def _time_limit(seconds: float) -> Iterator[None]:
+    """End the block like Ctrl+C when it takes too long; it must run in the main thread.
+
+    The page still does not answer afterwards, so it can only be closed.
+    """
+    expired = threading.Event()
+
+    def interrupt() -> None:
+        expired.set()
+        _thread.interrupt_main()
+
+    timer = threading.Timer(seconds, interrupt)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except KeyboardInterrupt:
+        if not expired.is_set():
+            raise
+        # asyncio would print the end of Playwright's connection as an exception.
+        logging.getLogger("asyncio").setLevel(logging.CRITICAL)
+        raise _PageHungError from None
+    finally:
+        timer.cancel()
+
+
 def _translate[**P, R](
     method: Callable[Concatenate[IpatSite, P], R],
 ) -> Callable[Concatenate[IpatSite, P], R]:
-    """Replace every Playwright error by one that repeats nothing from the page."""
+    """Limit the time and replace every Playwright error by one that repeats nothing."""
 
     @wraps(method)
     def wrapper(self: IpatSite, /, *args: P.args, **kwargs: P.kwargs) -> R:
         from playwright.sync_api import Error
 
         try:
-            return method(self, *args, **kwargs)
+            with _time_limit(_HANG_SECONDS):
+                return method(self, *args, **kwargs)
+        except _PageHungError:
+            self._hung = True
+            # Too much time is gone for another try.
+            raise SiteMismatch(
+                f"the page stopped responding while {self.step}", "page_hung"
+            ) from None
         except Error as exc:
             # Not chained: the original message can contain what was typed.
             name = type(exc).__name__
@@ -220,12 +308,14 @@ class IpatSite:
         self._total = 0
         # From the total until the receipt a press on the page can mean buying.
         self._buying = False
+        self._hung = False
         # Bets that were on the list before are not this program's to delete.
         self._entered = False
         # What the site is being used for now; it tells a person where a failure happened.
         self.step = "opening the site"
         # A native dialog is not part of the known screens; dismissing it changes nothing.
         page.on("dialog", self._refuse_native_dialog)
+        page.add_init_script(_COUNT_NATIVE_MESSAGES)
 
     @_translate
     def sign_in(self, credentials: IpatCredentials) -> None:
@@ -365,6 +455,7 @@ class IpatSite:
             raise SiteMismatch("the deposit on the site is smaller than the order")
         # Found now, a button that cannot be used does not leave a race on record.
         self._require_form()
+        self._page.evaluate(_SHIELD, True)
         self._buying = True
         self._total_field().fill(str(total_yen))
         shown = self._read_settled_list()
@@ -377,10 +468,14 @@ class IpatSite:
         return shown
 
     @_translate
-    def ask_to_send(self) -> None:
+    def ask_to_send(self, within_seconds: float) -> None:
         """Press the purchase button once and wait for the known question."""
         self.step = "pressing the purchase button"
-        self._purchase_button().click()
+        latest = clock.time() + within_seconds
+        while not self._purchase_button().evaluate_all(_PRESS_PURCHASE, latest * 1000):
+            if clock.time() > latest:
+                raise ButtonNotPressed("the purchase button could not be pressed in time")
+            self._page.wait_for_timeout(_POLL_SECONDS * 1000)
         self._page.locator(_DIALOG).first.wait_for()
         end = clock.monotonic() + _STEP_SECONDS
         # The question moves in, perhaps before its text is there; it can be answered once it
@@ -415,8 +510,7 @@ class IpatSite:
         self.step = "sending"
         # Fixed before the first look: a busy page can take up the time in either step.
         latest = clock.time() + within_seconds
-        # Looking first lets a native message arrive here; it would otherwise be closed unread
-        # while the press waits behind it.
+        # Looking first lets the browser report a message or a page that has just opened.
         if not self._act("look") or self._left_known_page():
             raise QuestionChanged("something else appeared at the question; OK was not pressed")
         if not self._act("press", latest):
@@ -445,10 +539,15 @@ class IpatSite:
         A failure is not an error: closing the browser forgets the session here as well. While
         a message on the page could mean buying, nothing is pressed at all.
         """
-        if self._buying:
+        if self._buying or self._hung:
             return False
-        with suppress(self._error, SiteError):
+        # The page may be hanging already, and another try would then start too late.
+        with (
+            suppress(self._error, SiteError, _PageHungError),
+            _time_limit(_LONGEST_SIGN_OUT_SECONDS),
+        ):
             page = self._page
+            page.evaluate(_SHIELD, False)
             page.set_default_timeout(_SIGN_OUT_SECONDS * 1000)
             box = page.locator(_LIST)
             close = box.get_by_role("button", name="閉じる", exact=True)

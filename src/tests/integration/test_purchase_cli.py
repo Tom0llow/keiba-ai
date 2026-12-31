@@ -644,7 +644,10 @@ def test_a_record_cut_off_by_a_power_failure_can_be_settled(
     assert "cannot be read" in blocked.output
     assert _resolve(config, ledger, "accepted").exit_code == 1
 
-    assert _resolve(config, ledger, "not-accepted").exit_code == 0
+    settled = _resolve(config, ledger, "not-accepted")
+    assert settled.exit_code == 0, settled.output
+    # What the ledger has for this race was really bought.
+    assert "delete" not in settled.output
     assert "already_sent" in _run(config, ledger).output
 
 

@@ -14,6 +14,7 @@ from purchasing.guard import Limits, PurchaseRefused, check_order, check_switche
 from purchasing.journal import JournalError, Outcome, PurchaseJournal
 from purchasing.order import PurchaseOrder
 from purchasing.site import (
+    ButtonNotPressed,
     ListedBet,
     PurchaseList,
     QuestionChanged,
@@ -26,7 +27,7 @@ from purchasing.site import (
 
 Mode = Literal["dry-run", "auto"]
 _ATTEMPTS: Final = 2
-# A page that is busy must not press OK long after the last check, for example after a stop.
+# A page that is busy must not press a button long after the last check, for example after a stop.
 _LONGEST_PRESS_SECONDS: Final = 2.0
 
 
@@ -177,7 +178,15 @@ class PurchaseWorkflow:
 
     def _press(self, order: PurchaseOrder, site: VotingSite) -> tuple[Outcome, str | None]:
         try:
-            site.ask_to_send()
+            site.ask_to_send(self._press_seconds(order))
+        except ButtonNotPressed as exc:
+            # The page ignores a person since the total was typed, so nobody has pressed it.
+            # Once the page is closed, nobody can.
+            try:
+                site.abandon()
+            except SiteError:
+                return "unknown", exc.reason
+            return "not_accepted", exc.reason
         except SiteError as exc:
             return "unknown", f"question_{exc.reason}"
         try:
@@ -186,13 +195,16 @@ class PurchaseWorkflow:
             refused = exc.reason if isinstance(exc, PurchaseRefused) else "check_failed"
             return _not_answered(site, refused)
         try:
-            left = (order.sales_close - self.send_lead - self.clock()).total_seconds()
-            receipt = site.send(min(left, _LONGEST_PRESS_SECONDS))
+            receipt = site.send(self._press_seconds(order))
         except QuestionChanged as exc:
             return _not_answered(site, exc.reason)
         except SiteError as exc:
             return "unknown", f"receipt_{exc.reason}"
         return _judge(order, receipt)
+
+    def _press_seconds(self, order: PurchaseOrder) -> float:
+        left = (order.sales_close - self.send_lead - self.clock()).total_seconds()
+        return min(left, _LONGEST_PRESS_SECONDS)
 
     def _record(self, order: PurchaseOrder, started_at: datetime) -> bool:
         try:

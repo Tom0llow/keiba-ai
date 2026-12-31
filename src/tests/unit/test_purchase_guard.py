@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from models.betting.purchase_ledger import JST, parse_ledger
+from models.betting.purchase_ledger import JST, append_entries, parse_bet, parse_ledger
 from purchasing.guard import Limits, PurchaseRefused, check_order, check_switches
 from purchasing.journal import PurchaseJournal, SentRace
+from purchasing.ledger_file import complete_ledger
 from purchasing.order import OrderBet, OrderError, PurchaseOrder, parse_order
 from tests.purchase_fixtures import BETS, NOW, OTHER_RACE_ID, RACE_ID, ledger_bytes
 
@@ -55,6 +56,11 @@ def test_order_keeps_the_bets_and_their_sum() -> None:
         (RACE_ID, "16:08", [], "at least one bet"),
         (RACE_ID, "25:00", BETS, "HH:MM"),
         (RACE_ID, "16:08:00", BETS, "HH:MM"),
+        # Python reads the first two as 16:00 with an offset and the third as 16:08.
+        (RACE_ID, "16-08", BETS, "HH:MM"),
+        (RACE_ID, "16+08", BETS, "HH:MM"),
+        (RACE_ID, "T1608", BETS, "HH:MM"),
+        (RACE_ID, "24:00", BETS, "HH:MM"),
         ("2026122611010111", "16:08", BETS, "venue"),
         (RACE_ID, "16:08", ["win:3:100"], "two-digit"),
         (RACE_ID, "16:08", ["quinella:07-03:100"], "ascending"),
@@ -106,6 +112,27 @@ def test_a_ledger_from_the_future_is_noticed_before_buying() -> None:
     ahead = ledger_bytes(confirmed=NOW + timedelta(minutes=5))
 
     assert _refusal(_order(), ledger=ahead) == "ledger_ahead"
+
+
+def test_an_automatic_purchase_later_than_the_clock_is_noticed_too() -> None:
+    # It adds no confirmation, so the last one is still in the past after the clock is set back.
+    later = NOW + timedelta(minutes=5)
+    bought = parse_bet(f"{OTHER_RACE_ID}:win:01:100", recorded_at=later)
+    ledger = append_entries(ledger_bytes(), [bought], confirmed_at=later, confirm=False)
+
+    assert _refusal(_order(), ledger=ledger) == "ledger_ahead"
+
+
+def test_settling_a_race_twice_records_it_once_even_after_the_clock_was_set_back(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ledger.jsonl"
+    path.write_bytes(ledger_bytes(confirmed=NOW - timedelta(hours=1)))
+    race = SentRace(RACE_ID, (OrderBet("win", "03", 100),), "accepted", NOW)
+    set_back = NOW - timedelta(minutes=5)
+
+    assert [complete_ledger(path, race, set_back) for _ in range(2)] == [True, False]
+    assert len(parse_ledger(path.read_bytes()).purchases) == 1
 
 
 @pytest.mark.parametrize(

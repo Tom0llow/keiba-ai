@@ -21,7 +21,8 @@ dependencies = [
     "lightgbm>=4.7.0",
     "mlflow>=3.5,<4",
     "numpy>=2.5.3",
-    "playwright>=1.55",
+    # Older versions do not end after an interrupt, and the purchase would keep its locks.
+    "playwright>=1.66.1",
     "pyarrow>=25.0.1",
     "scikit-learn>=1.9.1",
     "typer>=0.27.1",

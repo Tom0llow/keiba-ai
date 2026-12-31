@@ -97,7 +97,8 @@ function drawList() { const box = $("#list"); box.innerHTML =
    <td class="amount"><input value="${b[2]}"></td></tr>`).join("") ||
    "<tr><td>投票内容がありません。</td></tr>"}
    <tr><td class="total">合計金額%C%<span class="number">${yen().toLocaleString()}</span>円</td></tr>
-   <tr><td class="total">${S.no_total_field ? "" : '<input id="total" ng-model="vm.cAmountTotal">'}</td></tr>
+   <tr><td class="total">${S.no_total_field ? "" : `<input id="total" ng-model="vm.cAmountTotal"
+   oninput="S.forgets_total && setTimeout(() => { this.value = ''; }, 20)">`}</td></tr>
    </tbody></table><button onclick="buy()" ${S.no_button ? "disabled" : ""}>購入する</button>`; }
 function buy() { if (S.alert_at_buy) alert("maintenance"); if (S.popup_at_buy) window.open("about:blank");
   if (+$("#total").value !== yen()) return ask("合計金額の入力に誤りがあります。");
@@ -107,6 +108,7 @@ async function send() { $("#list").insertAdjacentHTML("beforeend", '<div class="
   presses += 1; let reply; try { reply = await (await fetch("/send",
     {method: "POST", body: JSON.stringify({press: presses, yen: yen(), bets})})).json(); }
   catch { reply = {answer: "lost"}; }
+  if (S.hangs_after_sale) for (;;) {}
   $(".ipat-loading").remove(); const answer = reply.answer;
   if (answer === "lost") return ask("通信異常が発生しました。投票履歴にて、投票が受け付けられているか確認してください。");
   if (answer === "none") return ask("投票内容はすべて受け付けられませんでした。");

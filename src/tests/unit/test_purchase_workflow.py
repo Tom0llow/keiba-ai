@@ -15,6 +15,7 @@ from purchasing.guard import Limits, PurchaseRefused
 from purchasing.journal import PurchaseJournal
 from purchasing.order import PurchaseOrder, parse_order
 from purchasing.site import (
+    ButtonNotPressed,
     ListedBet,
     PurchaseList,
     QuestionChanged,
@@ -82,8 +83,9 @@ class FakeSite:
         shown = PurchaseList(self._bets, total_yen)
         return self._world.distort_prepared(shown)
 
-    def ask_to_send(self) -> None:
+    def ask_to_send(self, within_seconds: float) -> None:
         self._world.steps.append("ask")
+        self._world.within.append(within_seconds)
         # The site could sell at this moment, so the record must be there.
         assert self._world.journal.was_sent(self._race_id)
         self._world.sends += self._world.sells_at_once
@@ -373,16 +375,18 @@ def test_a_condition_that_fails_at_the_question_means_not_bought(
 
 
 @pytest.mark.parametrize(("before_deadline", "within"), [(60.0, 2.0), (1.5, 1.5)])
-def test_a_busy_page_gets_little_time_to_press_ok(
-    world: World, before_deadline: float, within: float
+@pytest.mark.parametrize(("moment", "expected"), [("prepared", 0), ("asked", 1)])
+def test_a_busy_page_gets_little_time_to_press_a_button(
+    world: World, before_deadline: float, within: float, moment: str, expected: int
 ) -> None:
-    def ask() -> None:
+    def pass_time() -> None:
         world.now = ORDER.sales_close - timedelta(seconds=20 + before_deadline)
 
-    world.events["asked"] = ask
+    world.events[moment] = pass_time
 
     assert world.run().outcome == "accepted"
-    assert world.within == [within]
+    # First the purchase button, then OK.
+    assert world.within == [2.0] * expected + [within] * (2 - expected)
 
 
 def test_a_clock_that_is_set_back_does_not_make_the_entry_look_older(world: World) -> None:
@@ -417,6 +421,33 @@ def test_a_question_that_somebody_may_have_answered_is_no_certain_end(
 
     assert (report.outcome, report.reason) == ("unknown", "question_gone")
     assert world.outcomes == ["unknown"]
+
+
+def test_a_purchase_button_that_was_not_pressed_means_not_bought(world: World) -> None:
+    world.events["asked"] = _raise(ButtonNotPressed("too late"))
+
+    report = world.run()
+
+    assert (report.outcome, report.reason) == ("not_accepted", "button_not_pressed")
+    assert "abandon" in world.steps
+    assert "ok" not in world.steps
+    # Other races can still be bought.
+    world.events.clear()
+    assert world.run(order=parse_order(OTHER_RACE_ID, "15:33", BETS)).outcome == "accepted"
+
+
+def test_a_page_that_stays_open_leaves_the_outcome_open(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_: FakeSite) -> None:
+        raise SiteUnavailable("the page did not close")
+
+    world.events["asked"] = _raise(ButtonNotPressed("too late"))
+    monkeypatch.setattr(FakeSite, "abandon", fail)
+
+    report = world.run()
+
+    assert (report.outcome, report.reason) == ("unknown", "button_not_pressed")
 
 
 @pytest.mark.parametrize("sells_at_once", [False, True])

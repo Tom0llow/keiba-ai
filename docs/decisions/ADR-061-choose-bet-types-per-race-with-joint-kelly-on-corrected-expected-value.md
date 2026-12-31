@@ -5,7 +5,7 @@
 - Decision Owners: Repository maintainers
 - Related Issues/PRs: Closes #143、Refs #57・#78・#108・#125・#139・#141・#142・#144
 - Supersedes: N/A（新しい経路についてだけ、[ADR-045](ADR-045-save-the-betting-estimator-yearly-and-attach-zero-yen-proposals-on-race-day.md)の「提示額は0円」と、[ADR-047](ADR-047-connect-wide-and-exacta-race-day-odds-to-expected-value-decisions.md)の決定1・7の制限、[ADR-009](ADR-009-use-lambdarank-mvp-and-top3-pl-extension.md)の「購入案への追加は各券種の検証後に決める」、[ADR-046](ADR-046-record-actual-purchases-and-cap-proposals-by-them.md)の決定3の年の残りへの縮小、[ADR-054](ADR-054-select-stage-3-improvements-on-2021-2025-and-confirm-on-2026.md)の決定2・3・6を適用しない。既存の経路の決定は変えない）
-- Superseded by: N/A（決定1の4・5・7・10・11、決定2、決定3の5の一部、決定4は、[ADR-063](ADR-063-split-correction-and-floors-into-main-and-cover-sides.md)が改めた。決定3の6が指す規則と値はADR-063のものに読み替え、及ぶ範囲もADR-063が明確にした。合格の基準とシードは変わらない。2026年の確認では、この文書の規則の成績も、決定1と決定2のまま計算して報告する）
+- Superseded by: N/A（決定1の4・5・7・10・11、決定2、決定3の5の一部、決定4は、[ADR-063](ADR-063-split-correction-and-floors-into-main-and-cover-sides.md)が改めた。決定3の6が指す規則と値はADR-063のものに読み替え、及ぶ範囲もADR-063が明確にした。合格の基準とシードは変わらない。2026年の確認では、この文書の規則の成績も、決定1と決定2のまま計算して報告する）。[ADR-065](ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)（決定4の「システムは購入を実行しない」だけを改める）
 
 ---
 

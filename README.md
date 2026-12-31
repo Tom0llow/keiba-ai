@@ -1034,8 +1034,8 @@ uv run python src/main.py purchase stop
 - 有効、停止の印なし、不明のレースなし、当日の台帳の確認、締切、1レース5,000円・1日1,000円・暦年100,000円の上限を、サイトを開く前、送信の記録を作る直前、最後のボタンの直前に確かめる。
   1つでも満たさなければ、減額せずに見送る。1日の上限と締切の余裕は`configs/purchase.toml`で決める。
 - 終了コードは、0が試験の完了か台帳への記録まで済んだ購入、1が買っていないこと、3が人の対応が要ることを示す。送る前のCtrl+Cは130である。3のときは、買い直さない。
-- Claude Codeの端末（環境変数`CLAUDECODE`がある端末。エディターの中の端末も含む）では、`stop`と`disable`のほかは、本物のサイトに対して動かない。自分のPowerShellで実行する。
-- stdoutには1行のJSON（`outcome`・`reason`・`recorded`・`notice_shown`・`seconds`など）を出す。番号・残高・受付番号は、出力にもファイルにも出さない（`--show-window`で開いた画面には、残高と受付番号が出る）。
+- Claude Codeの端末（環境変数`CLAUDECODE`がある端末。エディターの中の端末も含む）では、`stop`と`disable`のほかは、本物のサイトに対して動かない。`.claude/settings.json`でも拒否する。自分のPowerShellで実行する。
+- 結果まで進んだ実行では、stdoutに1行のJSON（`outcome`・`reason`・`recorded`・`notice_shown`・`seconds`など）を出す。条件による見送り、サイトの失敗、Ctrl+Cでは出ないので、終了コードで判断する。番号・残高・受付番号は、出力にもファイルにも出さない（`--show-window`で開いた画面には、残高と受付番号が出る）。
 - `enable`・`disable`・`stop`・`resume`の状態と、送ったレースの記録は、`~/.keiba-ai/purchase/`にPCに1つ置く。別のcheckoutからでも同じレースを二度買わない。
 
 ## 当日の重賞に0円の購入案を付ける

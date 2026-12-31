@@ -1188,7 +1188,7 @@ requires-dist = [
     { name = "lightgbm", specifier = ">=4.7.0" },
     { name = "mlflow", specifier = ">=3.5,<4" },
     { name = "numpy", specifier = ">=2.5.3" },
-    { name = "playwright", specifier = ">=1.55" },
+    { name = "playwright", specifier = ">=1.66.1" },
     { name = "pyarrow", specifier = ">=25.0.1" },
     { name = "scikit-learn", specifier = ">=1.9.1" },
     { name = "typer", specifier = ">=0.27.1" },

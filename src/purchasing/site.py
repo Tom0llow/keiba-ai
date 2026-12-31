@@ -37,6 +37,12 @@ class SiteMismatch(SiteError):
     reason = "unknown_screen"
 
 
+class ButtonNotPressed(SiteError):
+    """The system did not press the purchase button, so the site was not asked to sell."""
+
+    reason = "button_not_pressed"
+
+
 class QuestionChanged(SiteError):
     """The system did not press OK, because the question could not be answered any more.
 
@@ -120,8 +126,11 @@ class VotingSite(Protocol):
         The list stays open. Typing the total sends nothing.
         """
 
-    def ask_to_send(self) -> None:
+    def ask_to_send(self, within_seconds: float) -> None:
         """Press the purchase button once and wait until the known question can be answered.
+
+        ``ButtonNotPressed`` means that the button could not be used within ``within_seconds``
+        and was not pressed.
 
         An error leaves open whether anything was sent: a site that differs from the practice
         site could sell without asking.
