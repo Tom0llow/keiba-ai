@@ -62,6 +62,10 @@ a test failure, not a reason to skip.
 in the `cc-*` skills match the allow rules in `.claude/settings.json`; when you
 change one, change the other in the same commit.
 
+`src/tests/integration/test_ipat_site.py` drives the installed Chrome against a fake voting
+site on `127.0.0.1` and is skipped where Chrome is missing. No test may connect to a JRA site
+(ADR-065). Record the Windows result in the PR when CI skipped it.
+
 ## 3. Behavior changes
 
 New behavior should cover:

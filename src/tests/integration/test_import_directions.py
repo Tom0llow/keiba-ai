@@ -17,6 +17,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "make_features": frozenset({"configuration", "data"}),
     "make_datamart": frozenset({"data", "make_features"}),
     "models": frozenset({"configuration", "data", "make_features"}),
+    "purchasing": frozenset({"data", "models"}),
     "cli": frozenset(
         {
             "configuration",
@@ -26,6 +27,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
             "make_datamart",
             "make_features",
             "models",
+            "purchasing",
         }
     ),
     "main": frozenset({"cli"}),

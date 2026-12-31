@@ -159,6 +159,12 @@ A request to work on an Issue, or to implement or fix something non-trivial,
 starts that lifecycle and authorizes its commits, its pushes to
 `agent/<task-id>`, and its PR once the direction is confirmed.
 
+Agents never read or decrypt the voting-site numbers under `~/.keiba-ai`, never
+operate the real voting site, and never run `purchase` commands against it, not
+even to reproduce a problem (ADR-065). `purchase stop` and `purchase disable` are
+the exceptions, because they only prevent purchases. Tests use the fake site; JRA's practice
+site may be used with made-up numbers.
+
 The trust boundary is enforced on GitHub: the `main` rulesets require an
 up-to-date PR with passing `Quality` and `Test` and code-owner approval of the
 latest push, and they allow only administrators to update `main`. The App has

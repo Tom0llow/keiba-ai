@@ -6,7 +6,7 @@
 - Related Issues/PRs: Closes #56、Refs #57・#36・#81
 - Supersedes: N/A（ADR-045の決定4の最後の項（年間の残りは常に`annual_budget_yen`）・決定4の待ちと保留の理由・決定5の
   format_version・`decision.outcome`・stdoutのキーを改める）
-- Superseded by: [ADR-049](ADR-049-handle-race-day-start-time-changes.md)（置き換えなし。繰上げの保留を加えるのみ）、[ADR-066](ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)（「外部への送信はしない」だけを改め、収支の合計を送る）
+- Superseded by: [ADR-049](ADR-049-handle-race-day-start-time-changes.md)（置き換えなし。繰上げの保留を加えるのみ）、[ADR-066](ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)（「外部への送信はしない」だけを改め、収支の合計を送る）、[ADR-065](ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)（「自動購入はしない」と、台帳を書くのは`record-purchases`だけとした点を改め、受け付けられた買い目を購入のコマンドも足す）
 
 ---
 
@@ -189,3 +189,4 @@ Reason not selected: 人間が確認時刻を選んだ。
 | 2026-11-25 | Accepted | ADR-049が、繰上げの印があるレースの購入案の保留を加えた（予測がないため`prediction_not_published`で保留する）。要求時刻を出馬表の発走時刻から決める規則は変えない |
 | 2026-12-25 | Accepted | [ADR-061](ADR-061-choose-bet-types-per-race-with-joint-kelly-on-corrected-expected-value.md)の経路は、合計が年の残りを超えるレースを縮めずに見送る（決定3の年の残りへの縮小を使わない）。台帳の形式、記録のCLI、レースと年の残りの数え方、今の購入案は変えない（人間の承認、#143） |
 | 2026-12-29 | Accepted | [ADR-066](ADR-066-send-the-profit-of-recorded-purchases-as-totals-to-discord.md)が、「外部への送信はしない」を改めた。記録した購入の収支の合計だけをDiscordへ送る。購入の1件ごとの内容と台帳のパスは、今までどおり送らない（人間の承認、#158） |
+| 2026-12-29 | Accepted | [ADR-065](ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)が、受け付けられた買い目をシステムが台帳へ足すこと（確認の行は足さない）と、台帳を書くすべてのコマンドが`<台帳>.lock`を持つことを加えた。台帳の形式、人の確認の意味、購入案の要求時刻は変えない |

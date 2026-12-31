@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from typer.testing import CliRunner
 
-from main import app, datamart_app, model_app, preprocess_app, race_day_app
+from main import app, datamart_app, model_app, preprocess_app, purchase_app, race_day_app
 
 
 def test_application_registers_every_command_once_in_existing_order() -> None:
@@ -14,6 +14,17 @@ def test_application_registers_every_command_once_in_existing_order() -> None:
         "model",
         "datamart",
         "race-day",
+        "purchase",
+    ]
+    assert [command.name for command in purchase_app.registered_commands] == [
+        "register-credentials",
+        "check-credentials",
+        "run",
+        "resolve",
+        "enable",
+        "disable",
+        "stop",
+        "resume",
     ]
     assert [command.name for command in race_day_app.registered_commands] == [
         "run",

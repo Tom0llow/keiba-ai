@@ -24,6 +24,7 @@ src/
 ├─ make_features/               # Feature contracts, generation, audit, and tables
 ├─ make_datamart/                # Pure joins, reference and stage-model datamart assembly, validation, and persistence contracts
 ├─ models/                      # dataset, ranking, training, backends, evaluation, artifacts, market, and betting
+├─ purchasing/                  # Buying given bets on the voting site (ADR-065)
 ├─ domain/                      # Shared RaceKey
 └─ tests/
    ├─ unit/                     # Isolated tests for pure logic and mocked external boundaries
@@ -159,8 +160,9 @@ coherent responsibility and have a name that describes that responsibility.
 - ADR-046's purchase ledger format, its parsing, totals and confirmation rule belong to
   `models/betting/purchase_ledger.py` (pure, standard library only). Exclusive creation and
   checked atomic replacement of the ledger file belong to `data/storage/file_replacer.py`.
-  Only `model record-purchases` (`cli/purchase_ledger.py`) writes the ledger;
-  `model propose-bets-live` only reads it.
+  `model record-purchases` (`cli/purchase_ledger.py`) and ADR-065's `purchasing/ledger_file.py`
+  write the ledger, only while holding `lock_beside` (`data/storage/file_lock.py`);
+  `model propose-bets-live` only reads it. Only a person's command adds a confirmation.
 - ADR-066's profit notice calculates receipts from the ledger and the stored payouts every
   time and never stores them. Decoding a payout row for the eight ledger bet types belongs to
   `models/serialization/ticket_payouts.py`, one purchase's receipt to
@@ -169,6 +171,14 @@ coherent responsibility and have a name that describes that responsibility.
   never enter the raw database. `cli/profit_report.py` decides when to send, because only `cli`
   may import both acquisition and settlement; it runs after the day's captures, never changes
   the exit code of `race-day run`, and sends totals only, to a webhook of its own.
+- ADR-065's purchase belongs to `purchasing/`. The limits and the time are
+  checked in `guard.py` without I/O (`check_order`); `journal.py`
+  creates `<race_id>.sending.json` before the purchase button and never deletes it; after
+  that `workflow.py` never tries again and presses OK at most once. Only `ipat_site.py`
+  imports Playwright, inside its functions, and no Playwright error leaves it, because its
+  text can contain a credential.
+  Agents never read the stored credentials and never operate the real voting site; the
+  practice site named in ADR-065 may be used with made-up numbers.
 - Preserve acquisition locks and ledger/quarantine/reset/recovery/publication ordering.
   See ADR-025 and `docs/refactoring-pr21.md` for the complete responsibility mapping.
 - ADR-059's race-day decisions and retries belong to

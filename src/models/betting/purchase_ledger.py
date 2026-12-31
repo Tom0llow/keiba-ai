@@ -1,8 +1,8 @@
 """Parse, check and extend the actual-purchase ledger of ADR-046 without I/O.
 
 The ledger is ASCII JSON Lines. Its first line is a header; each later line is a
-purchase a person actually made or a confirmation that every purchase up to its
-time is recorded. Race and calendar-year spending are sums of recorded stakes;
+purchase that was actually made, by a person or by ADR-065's command, or a person's
+confirmation that every purchase up to its time is recorded. Race and calendar-year spending are sums of recorded stakes;
 the year is the race date's year, and every bet type and race counts.
 """
 
@@ -186,8 +186,13 @@ def parse_ledger(data: bytes) -> PurchaseLedger:
     )
 
 
-def append_entries(data: bytes, purchases: Sequence[Purchase], *, confirmed_at: datetime) -> bytes:
+def append_entries(
+    data: bytes, purchases: Sequence[Purchase], *, confirmed_at: datetime, confirm: bool = True
+) -> bytes:
     """Return ``data`` with each purchase line and one closing confirmation line.
+
+    ``confirm=False`` leaves the confirmation out. The automatic purchase uses it (ADR-065):
+    only a person can declare that every purchase is recorded.
 
     Raises:
         LedgerError: If ``data`` is not a valid ledger, ``confirmed_at`` is naive or
@@ -218,7 +223,8 @@ def append_entries(data: bytes, purchases: Sequence[Purchase], *, confirmed_at: 
                 }
             )
         )
-    lines.append(_line({"kind": "confirmation", "recorded_at": _iso(confirmed_at)}))
+    if confirm:
+        lines.append(_line({"kind": "confirmation", "recorded_at": _iso(confirmed_at)}))
     result = b"".join(lines)
     parse_ledger(result)
     return result

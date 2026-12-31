@@ -29,6 +29,7 @@ def model_record_purchases(
     Every bet type and race counts toward the race and calendar-year totals.
     """
     # Keep the ledger and storage modules out of imports and CLI help.
+    from data.storage.file_lock import FileLockedError, lock_beside
     from data.storage.file_replacer import create_file, replace_file_if_unchanged
     from models.betting.policy import BettingPolicy
     from models.betting.purchase_ledger import (
@@ -51,21 +52,23 @@ def model_record_purchases(
             raise ValueError("the ledger does not exist; pass --create to start a new one")
         if create and not ledger_path.parent.is_dir():
             raise ValueError("the ledger's parent directory must already exist")
-        confirmed_at = _clock()
-        purchases = [parse_bet(text, recorded_at=confirmed_at) for text in bets or []]
-        original = new_ledger() if create else ledger_path.read_bytes()
-        updated = append_entries(original, purchases, confirmed_at=confirmed_at)
-        if create:
-            create_file(ledger_path, updated)
-        else:
-            replace_file_if_unchanged(ledger_path, updated, expected=original)
+        # An automatic purchase holds the same lock while it checks, buys and records.
+        with lock_beside(ledger_path):
+            confirmed_at = _clock()
+            purchases = [parse_bet(text, recorded_at=confirmed_at) for text in bets or []]
+            original = new_ledger() if create else ledger_path.read_bytes()
+            updated = append_entries(original, purchases, confirmed_at=confirmed_at)
+            if create:
+                create_file(ledger_path, updated)
+            else:
+                replace_file_if_unchanged(ledger_path, updated, expected=original)
         ledger = parse_ledger(updated)
     except KeyboardInterrupt as exc:
         written = updated is not None and _holds(ledger_path, updated)
         state = "after the ledger was written" if written else "the ledger is unchanged"
         typer.echo(f"{_COMMAND} failed: interrupted ({state})", err=True)
         raise typer.Exit(code=130) from exc
-    except (LedgerError, ValueError, OSError) as exc:
+    except (LedgerError, ValueError, OSError, FileLockedError) as exc:
         typer.echo(f"{_COMMAND} failed: {' '.join(str(exc).split())}", err=True)
         raise typer.Exit(code=1) from exc
     policy = BettingPolicy()

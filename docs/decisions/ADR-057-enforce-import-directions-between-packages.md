@@ -40,6 +40,18 @@
 
 ---
 
+## Amendment 1: 購入のパッケージを加える（2026-12-29）
+
+[ADR-065](ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)により、`src/`直下に`purchasing`を加える。
+
+| パッケージ | importしてよいパッケージ |
+| --- | --- |
+| `purchasing` | `data`、`models` |
+
+`purchasing`をimportしてよいのは`cli`だけとする。`models`は`purchasing`をimportしない。購入は、台帳の形式と上限の値を`models`から使い、確率や購入案の計算を行わない。
+
+---
+
 ## Rationale
 
 今ある向きだけを許可し、必要になった時点で人のレビューを通して広げる。関数の中と`TYPE_CHECKING`の中のimportも設計上の依存なので、同じ扱いにする。
@@ -97,3 +109,4 @@
 | --- | --- | --- |
 | 2026-12-24 | Accepted | パッケージ間のimportの向きを定め、テストで強制することを決定 |
 | 2026-12-24 | Accepted | #64の移動は、[ADR-058](ADR-058-place-reference-datamart-assembly-in-make-datamart.md)で計算契約を`make_features`へ移して行い、許可する向きの表は変えなかった |
+| 2026-12-29 | Accepted | Amendment 1: [ADR-065](ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)の`purchasing`を加え、`cli`からのimportを許可した |
