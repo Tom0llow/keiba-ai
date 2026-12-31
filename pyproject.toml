@@ -21,6 +21,7 @@ dependencies = [
     "lightgbm>=4.7.0",
     "mlflow>=3.5,<4",
     "numpy>=2.5.3",
+    "playwright>=1.55",
     "pyarrow>=25.0.1",
     "scikit-learn>=1.9.1",
     "typer>=0.27.1",

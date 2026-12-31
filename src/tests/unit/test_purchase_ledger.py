@@ -317,3 +317,12 @@ def test_required_confirmed_since_uses_midnight_or_the_latest_earlier_sales_clos
 def test_parse_ledger_names_the_rule_a_line_breaks(line: bytes, message: str) -> None:
     with pytest.raises(LedgerError, match=message):
         parse_ledger(HEADER + line)
+
+
+def test_append_can_leave_the_confirmation_to_a_person() -> None:
+    first = append_entries(new_ledger(), [], confirmed_at=T0)
+
+    ledger = parse_ledger(append_entries(first, [_purchase()], confirmed_at=T0, confirm=False))
+
+    assert len(ledger.purchases) == 1
+    assert ledger.confirmations == (T0,)

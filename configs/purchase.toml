@@ -1,0 +1,15 @@
+# Purchase of decided bets on the JRA voting site (`purchase ...`, ADR-065).
+#
+# Purchases are off until a person runs `purchase enable`. That switch, the stop mark and the
+# record of sent races are kept in state_dir, once per PC: two checkouts must not be able to
+# buy the same race twice.
+[purchase]
+# Encrypted by `purchase register-credentials`. Keep both paths outside the repository.
+credentials_file = "~/.keiba-ai/ipat-credentials"
+state_dir = "~/.keiba-ai/purchase"
+site_url = "https://www.ipat.jra.go.jp/"
+# Nothing is sent later than this before the sales close given with the order.
+send_lead_seconds = 20
+# Over all purchases of a race day in the ledger, including those made by hand. The limits of
+# 5,000 yen per race and 100,000 yen per calendar year apply as well.
+daily_limit_yen = 1000

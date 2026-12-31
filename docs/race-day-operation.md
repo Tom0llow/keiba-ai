@@ -4,7 +4,7 @@
 
 開催日の各レースの参考特徴量とJRA平地重賞のPL確率、重賞の0円の購入案を、発走前に公開するための手順である（ADR-041、ADR-045、ADR-046）。実行順序は、前日の夜の`latest`、当日のrace-day-odds、特徴量の常駐CLI、予測の常駐CLI、購入案の常駐CLIとする。
 
-race-day-oddsは、登録したタスクが自動で起動する（[ADR-059](decisions/ADR-059-run-race-day-captures-automatically-and-recover-from-stops.md)、「取得の自動化」の節）。特徴量・予測・購入案の常駐CLI、前日の夜の`latest`、購入の記録（`model record-purchases`）は自動化せず、人が別々の端末から順に起動する。購入案の提示額は常に0円で、参考額（`reference_stake_yen`）を購入の根拠にしない。freezeは発走5分前、提示期限は発売締切（発走2分前）である。発売締切の後に計算した予測は`after_sales_close: true`として記録されるが、購入の判断には使わない。
+race-day-oddsは、登録したタスクが自動で起動する（[ADR-059](decisions/ADR-059-run-race-day-captures-automatically-and-recover-from-stops.md)、「取得の自動化」の節）。特徴量・予測・購入案の常駐CLI、前日の夜の`latest`、手で買った馬券の記録（`model record-purchases`）は自動化せず、人が別々の端末から順に起動する。購入案の提示額は常に0円で、参考額（`reference_stake_yen`）を購入の根拠にしない。freezeは発走5分前、提示期限は発売締切（発走2分前）である。発売締切の後に計算した予測は`after_sales_close: true`として記録されるが、購入の判断には使わない。
 
 ## 前提
 
@@ -182,10 +182,12 @@ uv run python src/main.py model propose-bets-live `
 
 ### 購入の記録と確認
 
+**`purchase run --mode auto`で買った馬券は、台帳に記録済みである。`--bet`でもう一度記録しない。** 自動で買っただけなら、確認だけを足す（`--bet`なし）。**ただし、終了コード3で終わったレースは、台帳にないことがある。確認を足す前に、「即PATでの購入」の手順で`purchase resolve`を行う。** 二重に記録すると、収支の通知と購入の上限が二重に数える。
+
 購入案の常駐CLIは、各重賞の台帳の最新の確認が「そのレースより前に発走する当日の重賞の発売締切」以後（最初の重賞は当日0時（JST）以後）になるまで待ち、発売締切までに確認されなければ`ledger_unconfirmed`で保留する。台帳が読めない・不正なら`ledger_unavailable`・`ledger_invalid`で保留する。参考額の上限は、5,000円からそのレースの実購入額、100,000円からその年（開催日の年）の実購入額を引いた残りの小さい方である。提示額は0円のままである。
 
 - 当日の最初の重賞の前に（遅くともその発売締切までに）、まだ記録していない購入（当日の購入を含む）を記録する。なければ確認だけを足す（`--bet`なし）。
-- 各重賞の発売締切の後、次の重賞の発売締切までに、その間に買った馬券をすべて記録する（買わなければ確認だけを足す）。重賞以外のレースやシステム外の購入も年間の枠に数えるため、同じく記録する。
+- 各重賞の発売締切の後、次の重賞の発売締切までに、その間に手で買った馬券をすべて記録する（手で買わなければ確認だけを足す）。重賞以外のレースやシステム外の購入も年間の枠に数えるため、同じく記録する。
 
 ```powershell
 uv run python src/main.py model record-purchases --ledger data/purchases/ledger.jsonl `
@@ -193,19 +195,19 @@ uv run python src/main.py model record-purchases --ledger data/purchases/ledger.
 uv run python src/main.py model record-purchases --ledger data/purchases/ledger.jsonl
 ```
 
-`race_id`は開催年月日（8桁）・競馬場コード・回次・日次・レース番号（各2桁）の16桁である（購入案・予測のログの`race_id`と同じ）。券種と組合せの書き方はREADME「実購入額を台帳に記録する」に従う。誤記は台帳を手で直し、検査に通ることを確かめる（直した後に確認だけを足すと`record-purchases`が検査する）。台帳を書く`record-purchases`は同時に1つだけ実行する。手で直すときは値だけを書き換えるか行を消し、キーの順序と区切り（`, `と`: `）、数値の書き方（`1000`）、改行（LF）を変えない（正確な規則はADR-046の決定1）。JSONの整形機能を使うと、台帳が`ledger_invalid`になり、以後の重賞が保留される。
+`race_id`は開催年月日（8桁）・競馬場コード・回次・日次・レース番号（各2桁）の16桁である（購入案・予測のログの`race_id`と同じ）。券種と組合せの書き方はREADME「実購入額を台帳に記録する」に従う。誤記は台帳を手で直し、検査に通ることを確かめる（直した後に確認だけを足すと`record-purchases`が検査する）。台帳を書くコマンドは同時に1つだけ動き、重なると後のほうが終了コード1で終わる。手で直すときは値だけを書き換えるか行を消し、キーの順序と区切り（`, `と`: `）、数値の書き方（`1000`）、改行（LF）を変えない（正確な規則はADR-046の決定1）。JSONの整形機能を使うと、台帳が`ledger_invalid`になり、以後の重賞が保留される。
 
 ### 収支の通知
 
 `race-day run`が、開催日の取得の後に、台帳に記録した購入の収支を、その日とその年の合計で送る（ADR-066）。購入していない開催日も「購入なし」と届く。
 
-- **最終レースの発売締切の後に、`record-purchases`を1回実行する**（買っていなければ`--bet`なし）。払戻の速報がそろっていれば、5分以内に届く。
+- **最終レースの発売締切の後に、`record-purchases`を1回実行する**（手で買った馬券がなければ`--bet`なし。`purchase run`で買った馬券は記録済みなので、書かない。終了コード3で終わったレースがあれば、先に`purchase resolve`で決着させる）。払戻の速報がそろっていれば、5分以内に届く。
 - 記録や払戻がそろわなければ、18:50以後に「未確認」や「未確定」と書いて届く。その後に記録するか払戻が届き、その日の収支が変われば、「更新」が届く。19:00より後に記録した分は、翌朝06:00からの起動で届く。翌日が開催日なら、その日の最後のレースの後に届く。
 - 収支は手数料を含まない。未確定と精算できないレースは、件数と購入額だけを示し、収支に入れない。
 
 | 届いた内容・状態 | 対応 |
 | --- | --- |
-| 台帳の記録が未確認 | 買った馬券を記録する。買っていなければ`--bet`なしで確認だけを足す（この場合、更新は届かない） |
+| 台帳の記録が未確認 | 手で買った馬券を記録する。なければ`--bet`なしで確認だけを足す（この場合、更新は届かない） |
 | 未確定 | 待つ。確定の払戻は、開催の翌日以降の朝の更新で取り込まれ、更新が届く。土曜の分は、ふつう月曜の朝になる。その後も残るなら、台帳の`race_id`（競馬場・回次・日次・レース番号）の書き間違いを疑い、台帳を手で直して確認だけを足す |
 | 精算できない | 特払い・不成立か、発売のない券種の誤記である。JRAの発表と台帳を見比べ、手で計算する |
 | 台帳を読めない | `record-purchases`を`--bet`なしで実行し、表示された行を直す。直すと更新が届く |
@@ -220,6 +222,105 @@ uv run python src/main.py race-day report-profit --date <開催日>
 ```
 
 夏の、最後のレースが18:20〜18:30の日は、18:50までの間に`record-purchases`を実行する。過ぎると「未確認」と書いて届く。
+
+## 即PATでの購入
+
+`purchase run`は、人が指定した1レースの買い目を、即PATのPC版の投票サイトへ入力する（[ADR-065](decisions/ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)）。規則が選んだ買い目からの自動の起動はまだない。使わないなら、この節の操作は要らない。
+
+### 最初に1回だけ行う準備
+
+自分のPowerShellの窓で行う。エディターの中の端末では、`this terminal belongs to Claude Code`と出て動かないことがある。番号を、チャット、Issue、リポジトリのファイルに書かない。
+
+```powershell
+uv run python src/main.py purchase register-credentials
+uv run python src/main.py purchase check-credentials
+```
+
+1. `register-credentials`で、INET-ID、加入者番号、暗証番号、P-ARS番号を2回ずつ入力する。入力は表示されない。`check-credentials`は形だけを確かめるので、番号が正しいかは最初のログインまで分からない。暗証番号を変えたら、登録し直す。
+2. JRAの会員設定上限額を、台帳の記録漏れに備えた二重の守りとして設定する。変更の条件はJRAの案内で確かめる。
+3. 開催日に、下の`dry-run`を本物のサイトで1回行う。成功したら、`purchase enable`を実行し、100円の買い目で`auto`を1回試す。台帳と投票履歴が一致することを確かめてから、普段の金額で使う。
+
+### 開催日
+
+1. 朝に、まだ記録していない購入を台帳に記録するか、`--bet`なしの`record-purchases`で確認だけを足す。当日0時（JST）以後の確認がなければ、購入は`ledger_unconfirmed`で見送られる。その後に手で買ったら、すぐ記録する。
+2. 即PATで入金を指示する。システムは入金しない。
+3. 買う前に、同じ引数で`dry-run`を行い、表示された買い目に打ち間違いがないかを見る。所要時間は、ログインからの段階ごとに、出力の`seconds`に出る。Chromeの起動は`sign_in`に入り、終了は入らない。`dry-run`は送らない。
+
+```powershell
+uv run python src/main.py purchase run --mode dry-run --ledger <台帳の絶対パス> `
+  --race <race_id> --sales-close <締切 HH:MM> --bet win:03:100
+```
+
+4. 買うときは`--mode auto`にする。**途中で確かめる画面は出ず、そのまま買う。** 締切の20秒前までにOKを押せなければ買わない。画面を見たいときは`--show-window`を付ける。開いた画面には触らない。**画面には購入限度額と受付番号が出るので、写しをチャットやIssueに載せない。** 買い目の間違いに気づいたら、窓を閉じるか、Ctrl+Cで止める。「購入する」を押す前なら買わない。押した後なら、買えたかどうかは不明になる（終了コード3）。結果は、Chromeを閉じた後に出る。閉じるのに1分ほどかかることがあるので、待つ。3分たっても終わらなければ、Ctrl+Cで止め、終了コードに従う。
+   `JRA showed a notice after signing in`と出たら、JRAの「重要なお知らせ」を読まずに閉じている。自分でログインして読む。約定の変更や、利用の制限の知らせのことがある。
+
+台帳は、どのcheckoutから実行するときも、同じ1つのファイルを絶対パスで指定する。収支の通知を使うなら、`configs/jvlink.toml`の`[profit_report]`の`purchase_ledger`と同じファイルにする。`race_id`は、予測のログか出馬表から写す。開催回と日の番号を間違えると、台帳に実在しないレースが残る。
+
+### 結果と対応
+
+終了コードはPowerShellでは表示されない。直後に`$LASTEXITCODE`を実行すると出る。
+
+| 終了コードと表示 | 意味 | 対応 |
+| --- | --- | --- |
+| 0、`"outcome": "checked"` | 試験が済んだ。買っていない | なし。`"reason": "deposit_too_small"`なら、買う前に入金する |
+| 0、`"outcome": "accepted"` | 買えて、台帳に記録した | なし。**手でもう一度記録しない** |
+| 1、`disabled`・`stopped` | 無効か停止中 | `purchase enable`・`purchase resume` |
+| 1、`too_late`・`race_limit`・`day_limit`・`year_limit` | 締切か上限のため見送った | なし |
+| 1、`already_sent` | このPCから一度送ったレース | 買い直さない |
+| 1、`ledger_unconfirmed` | 当日の台帳の確認がない | 上の1を行う |
+| 1、`ledger_ahead` | 台帳の最後の記録が、今の時刻より後になっている | PCの時計を確かめる。正しければ、その時刻を過ぎるまで待つ |
+| 1、`ledger_incomplete` | 買ったレースが台帳にない | 台帳のパスを確かめる。正しければ、表示されたレースを`purchase resolve --outcome accepted`で足す |
+| 1、`unresolved_race` | 前のレースの結果が不明 | 下の手順で決着させる |
+| 1、`sign in by hand once` | 番号を送った後、投票画面が開かなかった。番号の誤りか、サイトの不調 | **そのまま繰り返さない。** 自分でブラウザーからログインして原因を確かめる。番号が違えば`register-credentials`で登録し直す |
+| 1、`stopped before the last button` | 確認の表示が出た後に、停止・締切・上限などの条件が崩れたか、OKを押せなくなった。買っていない | このレースは`already_sent`になる。ほかのレースは買える |
+| 1、`the record of race ... cannot be read` | 停電などで送信の記録が壊れた | 投票履歴を確かめ、買えていた分を`record-purchases`で記録してから、`purchase resolve --outcome not-accepted` |
+| 1、`the browser was closed` | 「購入する」を押す前に、ブラウザーの窓が閉じられた。買っていない | 買い目を確かめてから、もう一度実行する |
+| 1、`the purchase list was not empty` | 購入予定リストに、別の買い目が残っていた。何も変えていない | 自分でログインし、リストを空にしてから、もう一度実行する |
+| 1、`differs from the order`・`closes sales earlier`・`is not on sale`・`cannot be selected` | 注文とサイトの内容が合わない。買っていない | `race_id`・`--sales-close`・買い目と、出走取消・発走時刻の変更を確かめる |
+| 1、`they would expose the credentials` | 番号が漏れるおそれのある環境変数がある。何もしていない | 表示された環境変数を消した窓で実行する |
+| 1、`no answer while`・`cannot start or has stopped` | サイトかChromeが答えなかった。買っていない | 締切に間に合えば、もう一度実行してよい |
+| 1、そのほか | 知らない画面などのため止まった。買っていない | 表示された内容を確かめる。同じ表示が続くなら、`--show-window`で様子を見る |
+| 1、`not_race_day` | 今日のレースではない | `race_id`の日付を確かめる |
+| 1、`the deposit on the site is smaller than the order` | 入金した額が足りない。買っていない | 入金を指示してから、もう一度実行する |
+| 1、`no credentials are registered` | 番号が登録されていない | `purchase register-credentials` |
+| 1、`is held by another process` | 別の購入か台帳の記録が動いている | 終わるのを待つ |
+| 2、`Missing option`など | 引数が足りないか誤っている。何もしていない | 引数を直す |
+| 130、`interrupted` | 送る前にCtrl+Cで止めた。買っていない | なし |
+| 3、`may have been bought. Do not buy it again`または`was bought but is not in the ledger` | 買えたか、買えたかもしれない | **買い直さない。** 下の手順で決着させる |
+
+結果が不明なときは、即PATの投票履歴を自分で開いて確かめる。履歴に出るまで時間がかかることがあるので、見つからなくても、数分後にもう一度見る。購入限度額が買い目の合計だけ減っていないかも見比べる。**同じ買い目が2回ないかも見る。** 通信が切れると、Chromeが同じ送信をもう一度送ることがある。出力の`reason`は、どこで分からなくなったかを示す。
+
+| `reason` | 意味 |
+| --- | --- |
+| `question_no_answer`・`question_unknown_screen` | 「購入する」の後、知っている確認の表示が出なかった。OKは押していない |
+| `receipt_no_answer`・`receipt_unknown_screen` | OKの後、受付の画面を確かめられなかった。サイトが1件も受け付けなかった場合も含む |
+| `receipt_differs`・`receipt_has_refused_bets` | 受付の内容が注文と違うか、一部が締切・取消だった |
+| `deposit_differs` | 入金した額の減り方が、合計金額と違った。2回買えているおそれがある。払戻が同時に入っただけのこともある |
+| `question_window_closed`・`receipt_window_closed` | 「購入する」を押した後に、ブラウザーの窓が閉じられた |
+| `question_gone` | 確認の表示が、システムが押す前に消えたか変わった。開いた画面で人が押したおそれがある |
+| `result_not_stored` | 結果を記録できなかった |
+
+```powershell
+uv run python src/main.py purchase resolve --ledger <台帳の絶対パス> --race <race_id> --outcome accepted
+uv run python src/main.py purchase resolve --ledger <台帳の絶対パス> --race <race_id> --outcome not-accepted
+```
+
+- すべて受け付けられていれば`accepted`とする。台帳になければ、買い目を足す。送る前に手で買った同じ馬券は、別の購入として数える。`only some of the bets`と出たら、足りない分を`record-purchases`で記録してから、もう一度実行する。
+- 時間を置いて見ても1件も受け付けられておらず、購入限度額も減っていなければ、`not-accepted`とする。台帳は変わらない。
+- 一部だけ受け付けられていれば、その分を`record-purchases`で記録してから、`not-accepted`とする。
+- 同じ買い目が2回受け付けられていれば、`accepted`とした後に、もう1回分を`record-purchases`で記録する。
+- `was bought but is not in the ledger`と出たときは、`accepted`とした後に`purchase resume`を実行する。
+- 答えを間違えたら、正しい答えでもう一度`resolve`を実行する。`accepted`を`not-accepted`へ直したときに`delete their lines by hand`と出たら、台帳からそのレースの行を手で消す。`not-accepted`を`accepted`へ直すと、台帳へ買い目を足す。
+
+### 止める
+
+```powershell
+uv run python src/main.py purchase stop
+```
+
+実行中でも、最後のOKを押す前なら買わずに止まる。購入は数秒で進むので、間に合わないことがある。成立した購入は取り消せない。再び使うときは`purchase resume`、使うのをやめるときは`purchase disable`を実行する。
+
+`~/.keiba-ai/purchase/races/`のファイルは、同じレースを二度買わないための記録である。消したり、書き換えたりしない。
 
 ## 当日の流れと所要時間の目安
 
@@ -287,4 +388,4 @@ uv run python -c "import sqlite3; c=sqlite3.connect('data/raw/race.db'); n=c.exe
 
 ## 自動化しないこと
 
-前日の夜の`latest`、特徴量の常駐CLI、予測の常駐CLI、購入案の常駐CLIは、人が別々の端末から順に起動する。購入、購入の記録と確認、PCの再起動も人が行う。
+前日の夜の`latest`、特徴量の常駐CLI、予測の常駐CLI、購入案の常駐CLIは、人が別々の端末から順に起動する。購入の開始（`purchase run`）、入金、手で買った馬券の記録、台帳の確認、結果が不明なときの決着、PCの再起動も人が行う。

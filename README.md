@@ -24,6 +24,7 @@ src/
 ├─ make_features/               # 特徴量契約・生成・監査・テーブル
 ├─ make_datamart/                # 純粋結合・参考datamartと着順別モデルの入力の組立て・検証・保存契約
 ├─ models/                      # dataset・ranking・training・backends・evaluation・artifacts・experiments・probability
+├─ purchasing/                  # 投票サイトでの購入（ADR-065）
 ├─ domain/                      # 共有RaceKey
 └─ tests/
    ├─ unit/                     # 純粋処理と外部境界mockの分離テスト
@@ -323,6 +324,7 @@ uv run python src/main.py race-day report-profit --date 2027-01-10
   その日の収支が後で変われば、更新を送る（ADR-066）。収支の処理の失敗は、終了コードを変えない。
 - `race-day test-notification`: 設定したWebhookへ、確認用の通知を1件送る。`--profit`を付けると、収支のWebhookへ送る。
 - `race-day report-profit --date YYYY-MM-DD`: その開催日の収支の通知の文面を、今の台帳と保存済みの払戻から作って標準出力へ出す。取得も送信もしない。今日より後の日付は受け付けない。
+- `purchase ...`: 指定した買い目を即PATで購入する。「指定した買い目を即PATで購入する」の節に記す（ADR-065）。
 
 手動の取得モードは、フラグ形式のインターフェースを使う。既存のrawデータからprocessedデータを
 公開するための別の`preprocess`コマンドも、引き続き利用できる。
@@ -893,7 +895,7 @@ uv run python src/main.py model evaluate-final-odds --config-name measure --over
 
 `model backtest-betting`は、PLの評価（`model evaluate-pl`）のtest年ごとの確率と、同じ固定snapshotのfreeze（発走5分前）の
 単勝・複勝のオッズから、計測の前に固定した方策で平地重賞の単勝・複勝を仮想購入し、確定の払戻で精算して暦年ごとに報告する
-（[ADR-043](docs/decisions/ADR-043-fix-an-expected-value-win-and-place-policy-and-backtest-graded-races.md)）。複勝のオッズはADR-042の補正を当てる。システムは購入を実行しない。
+（[ADR-043](docs/decisions/ADR-043-fix-an-expected-value-win-and-place-policy-and-backtest-graded-races.md)）。複勝のオッズはADR-042の補正を当てる。このコマンドは購入を実行しない。
 確率とオッズの推定は、PLのまま・PLと市場の合成と、`place_mid`の補正・幅の帯ごとの補正の4通りを年ごとに評価し、test年ごとに
 その年より前の重賞の定額の回収率で方法を選ぶ（[ADR-044](docs/decisions/ADR-044-select-a-selection-bias-estimate-each-year-from-earlier-graded-flat-results.md)）。金額配分は
 省略時は独立ケリーで、`--override +sizing=joint`を指定すると同じレースの候補を同時ケリーで配分する（[ADR-053](docs/decisions/ADR-053-add-joint-kelly-sizing-to-betting-backtests.md)）。
@@ -983,7 +985,7 @@ uv run python src/main.py model record-purchases --ledger data/purchases/ledger.
 - 重賞以外のレースやシステムが提案していないレースの購入も、年間100,000円の枠に数えるため記録する。払戻・返還は記録しない。
 - 台帳は`--create`のときだけ作る。年の途中で作る場合は、その年に既に買った馬券もすべて`--create`と同時に`--bet`で記録する
   （作るときの確認は「それまでの購入はすべて台帳にある」という宣言になる）。台帳は年をまたいで1つでよい（年は`race_id`の開催日で数える）。
-- 台帳を書くのは同時に1つの`record-purchases`だけとする（2つの端末から同時に実行しない）。既存の台帳は、読んだ内容のまま変わって
+- 台帳を書くのは同時に1つのコマンドだけである。台帳の横の`<台帳>.lock`を使い、ほかの`record-purchases`や`purchase run`の実行中は、何も書かずに終了コード1で終わる。既存の台帳は、読んだ内容のまま変わって
   いないときだけ原子的に置き換える。不正な台帳・入力、
   シンボリックリンク、時計の巻戻りでは何も書かずに終了コード1で終わる（Ctrl+Cは130）。
 - 誤記は台帳を手で直す。各行は`{"bet_type": "place", "kind": "purchase", …}`のように、キーを辞書順に並べ、区切りを`, `と`: `
@@ -993,6 +995,34 @@ uv run python src/main.py model record-purchases --ledger data/purchases/ledger.
   直した後に`--bet`なしで実行すると、台帳を検査して確認を足す（書式が違えば何も書かずに行番号と規則を出す）。
 - stdoutには1行のJSON（`appended`・`confirmed_at`・`ledger_sha256`・`races`（今回のレースの累計）・`years`（年の累計））を出す。
   レースの累計が5,000円、年の累計が100,000円を超えると、stderrに`warning:`を出す（記録はする）。
+
+## 指定した買い目を即PATで購入する
+
+`purchase run`は、指定した1レースの買い目を、即PATのPC版の投票サイトへChromeで入力する
+（[ADR-065](docs/decisions/ADR-065-buy-decided-bets-on-soku-pat-from-this-pc.md)）。`auto`では送信まで自動で行い、途中で人に確かめない。初期値は無効である。
+準備と当日の手順、結果が不明なときの対応は、[当日の運用手順](docs/race-day-operation.md)の「即PATでの購入」に従う。
+
+```powershell
+uv run python src/main.py purchase register-credentials
+uv run python src/main.py purchase check-credentials
+uv run python src/main.py purchase run --mode dry-run --ledger <台帳の絶対パス> `
+  --race <race_id> --sales-close 15:38 --bet win:03:100 --bet quinella:03-07:200
+uv run python src/main.py purchase enable
+uv run python src/main.py purchase run --mode auto --ledger <台帳の絶対パス> `
+  --race <race_id> --sales-close 15:38 --bet win:03:100 --bet quinella:03-07:200
+uv run python src/main.py purchase resolve --ledger <台帳の絶対パス> --race <race_id> --outcome accepted
+uv run python src/main.py purchase stop
+```
+
+- `--bet`は`<bet_type>:<selection>:<stake_yen>`で、書き方は台帳と同じである。`win`・`quinella`・`quinella_place`・`trio`だけを受け付ける。
+  `--sales-close`は、そのレースの発売締切（JST）である。
+- `--mode dry-run`は、リストに入れて照合し、送らずに消す。`--mode auto`は、そのまま購入する。`dry-run`には`purchase enable`は要らない。`--show-window`を付けると、ブラウザーの画面を表示する。
+- 有効、停止の印なし、不明のレースなし、当日の台帳の確認、締切、1レース5,000円・1日1,000円・暦年100,000円の上限を、サイトを開く前、送信の記録を作る直前、最後のボタンの直前に確かめる。
+  1つでも満たさなければ、減額せずに見送る。1日の上限と締切の余裕は`configs/purchase.toml`で決める。
+- 終了コードは、0が試験の完了か台帳への記録まで済んだ購入、1が買っていないこと、3が人の対応が要ることを示す。送る前のCtrl+Cは130である。3のときは、買い直さない。
+- Claude Codeの端末（環境変数`CLAUDECODE`がある端末。エディターの中の端末も含む）では、`stop`と`disable`のほかは、本物のサイトに対して動かない。自分のPowerShellで実行する。
+- stdoutには1行のJSON（`outcome`・`reason`・`recorded`・`notice_shown`・`seconds`など）を出す。番号・残高・受付番号は、出力にもファイルにも出さない（`--show-window`で開いた画面には、残高と受付番号が出る）。
+- `enable`・`disable`・`stop`・`resume`の状態と、送ったレースの記録は、`~/.keiba-ai/purchase/`にPCに1つ置く。別のcheckoutからでも同じレースを二度買わない。
 
 ## 当日の重賞に0円の購入案を付ける
 
