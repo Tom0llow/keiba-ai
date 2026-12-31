@@ -103,3 +103,36 @@ def test_invalid_settings_are_rejected(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         TreeSettings(*settings)
+
+
+def test_a_weighted_regression_fits_the_weighted_mean_of_each_leaf() -> None:
+    flag = np.repeat([0.0, 1.0], 100)
+    features = flag[:, None].astype(np.float32)
+    target = flag + np.tile([0.0, 1.0], 100)
+    weights = np.tile([3.0, 1.0], 100)
+    settings = TreeSettings(STUMP, 1, 1)
+    plain = fit_regression_booster(features, target, features, target, settings)
+    weighted = fit_regression_booster(
+        features, target, features, target, settings, train_weights=weights
+    )
+    np.testing.assert_allclose(plain.predict(features), flag + 0.5, rtol=1e-6)
+    np.testing.assert_allclose(weighted.predict(features), flag + 0.25, rtol=1e-6)
+
+
+def test_validation_weights_decide_when_to_stop() -> None:
+    rng = np.random.default_rng(0)
+    features = rng.normal(size=(400, 1)).astype(np.float32)
+    # The validation rows on the left agree with the training rows, those on the right do not.
+    target = np.where(features[:, 0] > 0, 1.0, -1.0)
+    valid_target = np.full(400, -1.0)
+    settings = TreeSettings({**STUMP, "learning_rate": 0.1}, 50, 3)
+    stops = [
+        fit_regression_booster(
+            features, target, features, valid_target, settings, valid_weights=weights
+        ).iterations
+        for weights in (
+            np.where(features[:, 0] > 0, 1e-3, 1.0),
+            np.where(features[:, 0] > 0, 1.0, 1e-3),
+        )
+    ]
+    assert stops[0] > stops[1] == 1

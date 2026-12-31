@@ -238,6 +238,60 @@ def predictions_from_table(
     return result
 
 
+def market_exponents(folds: Sequence[Mapping[str, object]]) -> dict[int, tuple[float, float]]:
+    """Return the powers that shrink the win market for second and third place, by year.
+
+    The years before the first place models take its exponents, which were fitted on them.
+
+    Raises:
+        ValueError: If no purchase year has place models.
+    """
+    known = {
+        cast(int, fold["purchase_year"]): cast(Mapping[str, float], fold["stages"])
+        for fold in folds
+        if fold["stages"] is not None
+    }
+    if not known:
+        raise ValueError("the stage predictions have no place models")
+    first = min(known)
+    result: dict[int, tuple[float, float]] = {}
+    for fold in folds:
+        year = cast(int, fold["purchase_year"])
+        stages = known[max(year, first)]
+        result[year] = (stages["market_second_exponent"], stages["market_third_exponent"])
+    return result
+
+
+def predictions_of_years(
+    predictions: StagePredictions, first_year: int, last_year: int
+) -> StagePredictions:
+    """Return the races of consecutive years.
+
+    Raises:
+        ValueError: If a year of the range is not predicted.
+    """
+    wanted = set(range(first_year, last_year + 1))
+    if not wanted or wanted - set(predictions.years.tolist()):
+        raise ValueError(f"the stage predictions do not cover {first_year} to {last_year}")
+    chosen = np.flatnonzero((predictions.years >= first_year) & (predictions.years <= last_year))
+    races = slice(int(chosen[0]), int(chosen[-1]) + 1)
+    first_row = int(predictions.offsets[races.start])
+    rows = slice(first_row, int(predictions.offsets[races.stop]))
+    return StagePredictions(
+        race_ids=predictions.race_ids[races],
+        years=predictions.years[races],
+        offsets=predictions.offsets[races.start : races.stop + 1] - first_row,
+        horse_ids=predictions.horse_ids[rows],
+        horse_numbers=predictions.horse_numbers[rows],
+        log_market_share=predictions.log_market_share[rows],
+        log_win=predictions.log_win[rows],
+        final_win_odds=predictions.final_win_odds[rows],
+        win=predictions.win[rows],
+        third_scores=predictions.third_scores[rows],
+        second_scores=predictions.second_scores[races],
+    )
+
+
 def _second_scores(
     column: pa.ChunkedArray, offsets: IntArray, has_places: np.ndarray
 ) -> tuple[Float32Array | None, ...]:
@@ -295,6 +349,8 @@ __all__ = [
     "StagePredictions",
     "build_manifest",
     "check_manifest",
+    "market_exponents",
     "prediction_table",
     "predictions_from_table",
+    "predictions_of_years",
 ]

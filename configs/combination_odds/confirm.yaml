@@ -1,0 +1,6 @@
+defaults:
+  - develop
+  - _self_
+# Score 2021-2025 once, after the code is fixed and reviewed (ADR-064). Record the values and
+# choose nothing from them.
+score_years: [2021, 2022, 2023, 2024, 2025]

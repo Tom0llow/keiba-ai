@@ -15,8 +15,10 @@ from models.serialization.stage_predictions import (
     PREDICTIONS_FILE,
     build_manifest,
     check_manifest,
+    market_exponents,
     prediction_table,
     predictions_from_table,
+    predictions_of_years,
 )
 from tests.stage_fixtures import stage_world
 
@@ -77,6 +79,43 @@ def test_predictions_survive_a_round_trip() -> None:
     first_race = cast(np.ndarray, read.second_scores[4])
     assert first_race[0, 1] == 1 / 8
     assert first_race[1, 0] == len(first_race) / 8
+
+
+def test_years_can_be_taken_out_of_the_predictions() -> None:
+    whole = predictions_from_table(_table(), FOLDS)
+    late = predictions_of_years(whole, 2014, 2014)
+    first_row = int(whole.offsets[4])
+
+    assert late.race_ids == whole.race_ids[4:]
+    assert late.offsets.tolist() == (whole.offsets[4:] - first_row).tolist()
+    assert late.horse_ids == whole.horse_ids[first_row:]
+    for name in ("horse_numbers", "log_market_share", "log_win", "final_win_odds", "win"):
+        np.testing.assert_array_equal(getattr(late, name), getattr(whole, name)[first_row:])
+    np.testing.assert_array_equal(late.third_scores, whole.third_scores[first_row:])
+    assert late.second_scores[1] is whole.second_scores[5]
+    assert predictions_of_years(whole, 2013, 2014).race_ids == whole.race_ids
+    for years in ((2014, 2015), (2014, 2013)):
+        with pytest.raises(ValueError, match="do not cover"):
+            predictions_of_years(whole, *years)
+
+
+def test_years_without_place_models_borrow_the_first_market_exponents() -> None:
+    def fold(year: int, exponents: tuple[float, float] | None) -> dict[str, object]:
+        stages = exponents and {
+            "market_second_exponent": exponents[0],
+            "market_third_exponent": exponents[1],
+        }
+        return {"purchase_year": year, "stages": stages}
+
+    folds = [fold(2012, None), fold(2013, None), fold(2014, (0.9, 0.8)), fold(2015, (0.7, 0.6))]
+    assert market_exponents(folds) == {
+        2012: (0.9, 0.8),
+        2013: (0.9, 0.8),
+        2014: (0.9, 0.8),
+        2015: (0.7, 0.6),
+    }
+    with pytest.raises(ValueError, match="no place models"):
+        market_exponents(folds[:2])
 
 
 def test_no_column_holds_a_result() -> None:

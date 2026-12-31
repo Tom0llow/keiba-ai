@@ -184,3 +184,4 @@ Reason not selected: 差が小さくないため。比較の相手としては�
 | Date | Status | Notes |
 | --- | --- | --- |
 | 2026-12-26 | Accepted | 着順別の確率モデルの定義、年ごとの学習、学習と採点の分離、2021〜2025年を1回だけ採点することを決定 |
+| 2026-12-29 | Accepted | 決定は変えない。[ADR-064](ADR-064-predict-combination-final-odds-yearly-and-correct-them-by-paid-returns.md)の組合せの確定オッズの予測が`stage_yearly_predictions`を読む。予測した3連複の市場と合成した後の確率も、1つの同時確率のままで、券種ごとの補正は加えない（決定2を保つ） |

@@ -1,5 +1,6 @@
 """Tests for building, publishing and reading the as-of history datamart."""
 
+import itertools
 import json
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 from typer.testing import CliRunner
@@ -18,7 +20,13 @@ from typer.testing import CliRunner
 from data.loader.file_hash import file_sha256
 from main import app
 from make_datamart.asof_builder import AsofDatamartBuilder
-from make_datamart.tables.asof import AsofFeaturesRead, read_asof_features, read_asof_labels
+from make_datamart.tables.asof import (
+    AsofFeaturesRead,
+    read_asof_combination_results,
+    read_asof_features,
+    read_asof_labels,
+    read_asof_quinella,
+)
 from make_features.asof_history.card import calculate_base
 from make_features.asof_history.contract import (
     ASOF_COLUMNS,
@@ -27,14 +35,17 @@ from make_features.asof_history.contract import (
     contract_sha256,
 )
 from make_features.asof_history.field import RaceFeatures, calculate_race
-from make_features.asof_history.source import UnusedRaces
+from make_features.asof_history.source import KEY_COLUMNS, QUINELLA_PAIRS, UnusedRaces
 from tests.asof_fixtures import (
     TARGET_DAY,
     RawRace,
     RawWorld,
     decoded,
+    paid_combinations,
     quotes,
     raw_race,
+    result_rows,
+    results,
     small_world,
 )
 
@@ -117,6 +128,50 @@ def test_published_rows_races_and_labels_describe_the_same_runners(
     assert not {"finish_position", "abnormal_code", "final_win_odds"} & set(NAMES)
 
 
+def test_published_combinations_follow_the_runners_of_their_race(
+    world: RawWorld, published: tuple[Path, str]
+) -> None:
+    path, identity = published
+    races = read_asof_features(path, manifest_sha256=identity).races
+    quinella = read_asof_quinella(path, manifest_sha256=identity)
+    combinations = read_asof_combination_results(path, manifest_sha256=identity)
+
+    assert quinella["race_id"].equals(races["race_id"])
+    assert combinations["race_id"].equals(races["race_id"])
+    target = world.race(TARGET_DAY)
+    row = races["race_id"].to_pylist().index(target.race_id)
+    frozen, result = quinella.to_pylist()[row], combinations.to_pylist()[row]
+    pairs = list(itertools.combinations(range(1, 10), 2))
+    assert frozen["quinella_published_at"] == races["freeze_at"][row].as_py()
+    freeze_row = target.o2[3]  # five minutes before the start
+    slot = QUINELLA_PAIRS.index
+    assert frozen["odds"] == pytest.approx(
+        [int(str(freeze_row[f"OddsUmarenInfo{slot(pair)}Odds"])) / 10 for pair in pairs]
+    )
+    raw = result_rows(target)
+    final = raw["NL_O2_ODDS_UMAREN"][0]
+    assert result["final_quinella_odds"] == pytest.approx(
+        [int(str(final[f"OddsUmarenInfo{slot(pair)}Odds"])) / 10 for pair in pairs]
+    )
+    wide = raw["NL_O3_ODDS_WIDE"][0]
+    for column, name in (("final_wide_low", "OddsLow"), ("final_wide_high", "OddsHigh")):
+        assert result[column] == pytest.approx(
+            [int(str(wide[f"OddsWideInfo{slot(pair)}{name}"])) / 10 for pair in pairs]
+        )
+    assert result["final_wide_low"] != result["final_wide_high"]
+    assert result["final_trio_odds"] == pytest.approx(
+        [int(str(item["OddsSanrenInfoOdds"])) / 10 for item in raw["NL_O5_OddsSanrenInfo"]]
+    )
+    paid = paid_combinations(target)
+    for name, size in (("win", 1), ("quinella", 2), ("wide", 2), ("trio", 3)):
+        listed = itertools.combinations(range(1, 10), size)
+        amounts = result[f"{name}_payouts"]
+        assert [
+            chosen for chosen, paid_out in zip(listed, amounts, strict=True) if paid_out
+        ] == sorted(paid[name])
+    assert (result["payout_status"], result["unlisted_payouts"]) == ("final", 0)
+
+
 def test_the_builder_equals_the_race_day_calculation(
     world: RawWorld, published: tuple[Path, str]
 ) -> None:
@@ -132,6 +187,9 @@ def test_the_builder_equals_the_race_day_calculation(
     )
     assert isinstance(from_stored, RaceFeatures)
     np.testing.assert_array_equal(from_stored.values, stored)
+    frozen = read_asof_quinella(path, manifest_sha256=identity).to_pylist()[-2]
+    assert frozen["race_id"] == target.race_id
+    np.testing.assert_array_equal(from_stored.quinella_odds.astype(np.float32), frozen["odds"])
 
     card = _blank_unknown(target).with_ra(headDataKubun="2")
     today = world.replacing(card, _blank_unknown(world.race(TARGET_DAY, 2)))
@@ -261,6 +319,45 @@ def test_a_horse_excluded_after_freeze_stays_and_an_unpriced_one_leaves(
     assert {(item["fn"], item["fn_now"]) for item in row} == {(9.0, 8.0)}
     assert (label[1]["started"], label[1]["finish_position"]) == (False, None)
     assert label[1]["abnormal_code"] == 3
+    result = next(
+        item
+        for item in read_asof_combination_results(output, manifest_sha256=identity).to_pylist()
+        if item["race_id"] == target.race_id
+    )
+    # Horse 2 leaves its pairs without final odds; horse 5 is no runner at all.
+    runners = [1, 2, 3, 4, 6, 7, 8, 9]
+    pairs = list(itertools.combinations(runners, 2))
+    assert [
+        pair
+        for pair, odds in zip(pairs, result["final_quinella_odds"], strict=True)
+        if odds is None
+    ] == [pair for pair in pairs if 2 in pair]
+    assert result["payout_status"] == "final"
+    outside = [
+        chosen for pool in paid_combinations(changed).values() for chosen in pool if 5 in chosen
+    ]
+    assert result["unlisted_payouts"] == len(outside)
+
+
+def test_a_race_without_a_quinella_or_a_payout_row_keeps_its_place(
+    world: RawWorld, tmp_path: Path
+) -> None:
+    target = replace(world.race(TARGET_DAY), o2=())
+    tables = world.replacing(target).tables()
+    identities = np.array(
+        ["".join(row.values()) for row in tables["NL_HR_PAY"].select(KEY_COLUMNS).to_pylist()]
+    )
+    tables["NL_HR_PAY"] = tables["NL_HR_PAY"].filter(pa.array(identities != target.race_id))
+    with patch.object(RawWorld, "tables", return_value=tables):
+        output, identity = _published(world, tmp_path / "gaps")
+    quinella = read_asof_quinella(output, manifest_sha256=identity).to_pylist()[-2]
+    result = read_asof_combination_results(output, manifest_sha256=identity).to_pylist()[-2]
+
+    assert quinella["race_id"] == result["race_id"] == target.race_id
+    assert (quinella["quinella_published_at"], set(quinella["odds"])) == (None, {None})
+    assert result["payout_status"] == "payout_missing"
+    assert result["win_payouts"] is None
+    assert None not in result["final_quinella_odds"]
 
 
 def test_the_manifest_counts_results_created_after_their_boundary(
@@ -411,8 +508,21 @@ def test_a_quote_cutoff_equals_a_feed_without_the_later_publications(
     assert actual.rows["m5_tq"].equals(actual.rows["m30_tq"])
     assert len(_values(actual.rows, target.race_id)) == 9
     assert len(_values(normal.rows, target.race_id)) == 8
+    # The stored quinella is the one 30 minutes before the start, and its clock is checked.
+    frozen = read_asof_quinella(output, manifest_sha256=identity, quote_cutoff_minutes=10)
+    age = pc.subtract(
+        actual.races["scheduled_start_at"].cast(pa.int64()),
+        frozen["quinella_published_at"].cast(pa.int64()),
+    )
+    assert set(age.to_pylist()) == {30 * 60_000_000}
+    assert {len(odds) for odds in frozen["odds"].to_pylist()} == {28, 36}
 
-    for reader in (read_asof_features, read_asof_labels):
+    for reader in (
+        read_asof_features,
+        read_asof_labels,
+        read_asof_quinella,
+        read_asof_combination_results,
+    ):
         with pytest.raises(ValueError, match="a quote cutoff of 10 minutes, not 5"):
             reader(output, manifest_sha256=identity)
 
@@ -425,6 +535,17 @@ def test_a_quote_cutoff_equals_a_feed_without_the_later_publications(
     )
     with pytest.raises(ValueError, match="published after the cutoff"):
         read_asof_features(
+            copy, manifest_sha256=file_sha256(copy / "manifest.json"), quote_cutoff_minutes=10
+        )
+    # Seven minutes before the start is before freeze, but after this datamart's cutoff.
+    copy = _copy(output, tmp_path / "newer-quinella")
+    _rewrite(
+        copy,
+        "quinella",
+        _with_first("quinella_published_at", lambda value: value + timedelta(minutes=23)),  # type: ignore[operator]
+    )
+    with pytest.raises(ValueError, match="quinella was published after the cutoff"):
+        read_asof_quinella(
             copy, manifest_sha256=file_sha256(copy / "manifest.json"), quote_cutoff_minutes=10
         )
 
@@ -445,7 +566,7 @@ def test_the_builder_rejects_publications_after_its_cutoff(world: RawWorld, late
     early = _published_until(RawWorld((target,), ()), 10).races[0]
     early = replace(early, **{late: getattr(target, late)})
     with pytest.raises(ValueError, match="publication after the quote cutoff"):
-        builder.build_year(TARGET_DAY.year, *quotes(early))
+        builder.build_year(TARGET_DAY.year, *quotes(early), results([target]))
 
 
 def test_late_results_outside_the_reach_of_every_target_are_not_counted(
@@ -480,6 +601,15 @@ def test_holds_follow_the_requested_years(tmp_path: Path, world: RawWorld) -> No
     only_2006 = read_asof_features(output, manifest_sha256=identity, years=[2006])
     assert only_2006.held == ()
     assert only_2006.races.num_rows == 1
+
+
+def test_a_year_without_a_race_is_written_empty(world: RawWorld, tmp_path: Path) -> None:
+    code, text, output = _build(world, tmp_path, "--target-end", "2006-01-03")
+    assert code == 0, text
+    identity = file_sha256(output / "manifest.json")
+    for reader in (read_asof_quinella, read_asof_combination_results, read_asof_labels):
+        assert reader(output, manifest_sha256=identity, years=[2006]).num_rows == 0
+        assert reader(output, manifest_sha256=identity).num_rows > 0
 
 
 def test_a_race_without_a_market_is_held_with_its_reason(world: RawWorld, tmp_path: Path) -> None:
@@ -521,6 +651,20 @@ def test_feature_reader_never_opens_the_labels(
         read_asof_labels(copy, manifest_sha256=identity)
 
 
+def test_odds_known_at_freeze_are_read_without_any_result(
+    published: tuple[Path, str], tmp_path: Path
+) -> None:
+    copy = _copy(published[0], tmp_path)
+    for name in ("labels", "combinations"):
+        (copy / "year=2005" / f"{name}.parquet").write_bytes(b"broken")
+    identity = file_sha256(copy / "manifest.json")
+
+    assert read_asof_quinella(copy, manifest_sha256=identity).num_rows == 10
+    assert read_asof_features(copy, manifest_sha256=identity).races.num_rows == 10
+    with pytest.raises(ValueError, match="combinations differ"):
+        read_asof_combination_results(copy, manifest_sha256=identity)
+
+
 def _copy(path: Path, root: Path) -> Path:
     copy = root / "copy"
     for source in sorted(path.rglob("*")):
@@ -537,7 +681,13 @@ def _edit_manifest(copy: Path, change: Callable[[dict[str, object]], None]) -> N
     (copy / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
-_FILES = {"rows": "part-0.parquet", "races": "races.parquet", "labels": "labels.parquet"}
+_FILES = {
+    "rows": "part-0.parquet",
+    "races": "races.parquet",
+    "labels": "labels.parquet",
+    "quinella": "quinella.parquet",
+    "combinations": "combinations.parquet",
+}
 
 
 def _rewrite(copy: Path, kind: str, change: Callable[[pa.Table], pa.Table]) -> None:
@@ -590,6 +740,7 @@ def _with_first(name: str, value: Callable[[object], object]) -> Callable[[pa.Ta
     ("tamper", "message"),
     [
         (lambda c: _edit_manifest(c, lambda m: m.update(format_version=1)), "unsupported as-of"),
+        (lambda c: _edit_manifest(c, lambda m: m.update(format_version=2)), "unsupported as-of"),
         (
             lambda c: _edit_manifest(c, lambda m: m.update(quote_cutoff_minutes=10)),
             "a quote cutoff of 10 minutes, not 5",
@@ -702,6 +853,69 @@ def test_changed_labels_are_rejected(
     _rewrite(copy, "labels", change)
     with pytest.raises(ValueError, match=message):
         read_asof_labels(copy, manifest_sha256=file_sha256(copy / "manifest.json"))
+
+
+def _in_first_list(index: int, value: float | None) -> Callable[[object], object]:
+    """Change one element of a list."""
+
+    def change(values: object) -> object:
+        assert isinstance(values, list)
+        return [value if position == index else item for position, item in enumerate(values)]
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda t: t.take(pa.array(range(t.num_rows))[::-1]), "do not match races"),
+        (_with_first("odds", lambda odds: odds[:-1]), "one value per combination"),  # type: ignore[index]
+        (_with_first("odds", _in_first_list(0, 0.0)), "odds hold an invalid value"),
+        (_with_first("odds", _in_first_list(0, float("inf"))), "odds hold an invalid value"),
+        (
+            _with_first("quinella_published_at", lambda at: at + timedelta(minutes=1)),  # type: ignore[operator]
+            "quinella was published after the cutoff",
+        ),
+        (_with_first("quinella_published_at", lambda _: None), "odds have no publication"),
+    ],
+)
+def test_changed_quinella_odds_are_rejected(
+    published: tuple[Path, str],
+    tmp_path: Path,
+    change: Callable[[pa.Table], pa.Table],
+    message: str,
+) -> None:
+    copy = _copy(published[0], tmp_path)
+    _rewrite(copy, "quinella", change)
+    with pytest.raises(ValueError, match=message):
+        read_asof_quinella(copy, manifest_sha256=file_sha256(copy / "manifest.json"))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda t: t.take(pa.array(range(t.num_rows))[::-1]), "do not match races"),
+        (_with_first("final_trio_odds", lambda odds: odds[:-1]), "one value per combination"),  # type: ignore[index]
+        (_with_first("win_payouts", lambda paid: [*paid, 0.0]), "one value per combination"),  # type: ignore[misc]
+        (_with_first("final_wide_low", _in_first_list(3, 9999.0)), "crossed bounds"),
+        (_with_first("trio_payouts", _in_first_list(3, -1.0)), "hold an invalid value"),
+        (_with_first("trio_payouts", _in_first_list(3, None)), "miss a payout"),
+        (_with_first("win_payouts", lambda paid: [0.0 for _ in paid]), "paid no winner"),  # type: ignore[attr-defined]
+        (_with_first("payout_status", lambda _: "special_payout"), "follow the payout status"),
+        (_with_first("payout_status", lambda _: "other"), "payout status is unknown"),
+        (_with_first("quinella_payouts", lambda _: None), "follow the payout status"),
+    ],
+)
+def test_changed_combination_results_are_rejected(
+    published: tuple[Path, str],
+    tmp_path: Path,
+    change: Callable[[pa.Table], pa.Table],
+    message: str,
+) -> None:
+    copy = _copy(published[0], tmp_path)
+    _rewrite(copy, "combinations", change)
+    with pytest.raises(ValueError, match=message):
+        read_asof_combination_results(copy, manifest_sha256=file_sha256(copy / "manifest.json"))
 
 
 def test_readers_require_the_pinned_manifest_and_known_names(

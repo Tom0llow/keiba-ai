@@ -5,12 +5,18 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from make_datamart.combination_results import (
+    RESULT_COLUMNS,
+    CombinationResults,
+    decode_combination_results,
+)
 from make_features.asof_history import contract, source
 
 O1 = "ARCHIVE_O1_ODDS_TANFUKUWAKU"
@@ -19,6 +25,7 @@ TARGET_DAY = date(2005, 3, 5)
 # A target-period day that also has a jump race, which must never become a target.
 JUMP_TARGET_DAY = date(2005, 2, 19)
 SNAPSHOT = "0" * 32
+_HR_FLAGS = ("TokubaraiFlag", "FuseirituFlag")
 
 
 @dataclass(frozen=True)
@@ -80,15 +87,17 @@ class RawWorld:
         """Return the raw tables as nullable-string Arrow tables."""
         hill, wood = contract.WORKOUTS
         return {
-            "NL_RA_RACE": _table([race.ra for race in self.races], source.RACE_COLUMNS),
-            "NL_SE_RACE_UMA": _table(
+            "NL_RA_RACE": table_of([race.ra for race in self.races], source.RACE_COLUMNS),
+            "NL_SE_RACE_UMA": table_of(
                 [row for race in self.races for row in race.se], source.ENTRY_COLUMNS
             ),
-            "NL_UM_UMA": _table(self.um, source.PEDIGREE_COLUMNS),
-            hill.table: _table(self.hc, _workout_columns(hill)),
-            wood.table: _table(self.wc, _workout_columns(wood)),
-            O1: _table([row for race in self.races for row in race.o1], source.WIN_PLACE_COLUMNS),
-            O2: _table([row for race in self.races for row in race.o2], source.QUINELLA_COLUMNS),
+            "NL_UM_UMA": table_of(self.um, source.PEDIGREE_COLUMNS),
+            hill.table: table_of(self.hc, _workout_columns(hill)),
+            wood.table: table_of(self.wc, _workout_columns(wood)),
+            O1: table_of([row for race in self.races for row in race.o1], source.WIN_PLACE_COLUMNS),
+            O2: table_of([row for race in self.races for row in race.o2], source.QUINELLA_COLUMNS),
+            # Only the target period needs results of combinations.
+            **result_tables([race for race in self.races if race.day.year >= 2005]),
         }
 
     def write(self, processed_root: Path) -> str:
@@ -224,6 +233,119 @@ def quinella_row(race: RawRace, lead: int, odds: Sequence[float]) -> dict[str, s
         row[f"OddsUmarenInfo{pair}Odds"] = f"{round(price * 10):06d}" if listed else ""
     row["TotalHyosuUmaren"] = f"{3_000_000 - 5_000 * lead:011d}"
     return row
+
+
+def paid_combinations(race: RawRace) -> dict[str, list[tuple[int, ...]]]:
+    """Return the horse numbers that each pool pays, from the finish positions.
+
+    A combination wins when no other horse finished ahead of its last one, so a dead heat
+    pays every combination that it leaves open.
+    """
+    finish = {
+        int(str(row["Umaban"])): _whole(row["KakuteiJyuni"])
+        for row in race.se
+        if _whole(row["KakuteiJyuni"])
+    }
+
+    def leading(size: int) -> list[tuple[int, ...]]:
+        return [
+            chosen
+            for chosen in combinations(sorted(finish), size)
+            if not any(
+                finish[horse] < max(finish[member] for member in chosen)
+                for horse in finish
+                if horse not in chosen
+            )
+        ]
+
+    trios = leading(3)
+    wides: list[tuple[int, ...]] = sorted({p for trio in trios for p in combinations(trio, 2)})
+    return {"win": leading(1), "quinella": leading(2), "wide": wides, "trio": trios}
+
+
+def result_rows(race: RawRace) -> dict[str, list[dict[str, str | None]]]:
+    """Return one race's raw rows of every result table, consistent with its entries.
+
+    Final odds are products of the final win odds; a horse that never started has none.
+    A quinella or trio pays its final odds, and a wide its lower bound.
+    """
+    prices = {
+        int(str(row["Umaban"])): _whole(row["Odds"]) / 10 or 10.0
+        for row in race.se
+        if row["IJyoCD"] not in ("1", "2", "3")
+    }
+    numbers = [int(str(row["Umaban"])) for row in race.se]
+    scale = {"quinella": 1 / 2, "wide_low": 1 / 6, "wide_high": 1 / 4, "trio": 1 / 4}
+
+    def tenths(pool: str, horses: Sequence[int]) -> int:
+        price = scale[pool] * float(np.prod([prices[horse] for horse in horses]))
+        return max(round(price * 10), 11)
+
+    def odds(pool: str, horses: Sequence[int], digits: int) -> str:
+        if not set(horses) <= set(numbers):
+            return ""
+        if not set(horses) <= set(prices):
+            return "*" * digits
+        return f"{tenths(pool, horses):0{digits}d}"
+
+    key = {name: race.ra[name] for name in source.KEY_COLUMNS}
+    status = {**key, "headDataKubun": "5"}
+    quinella, wide, payout = dict(status), dict(status), {**key, "headDataKubun": "2"}
+    for slot, pair in enumerate(source.QUINELLA_PAIRS):
+        code = f"{pair[0]:02d}{pair[1]:02d}"
+        quinella[f"OddsUmarenInfo{slot}Kumi"] = wide[f"OddsWideInfo{slot}Kumi"] = code
+        quinella[f"OddsUmarenInfo{slot}Odds"] = odds("quinella", pair, 6)
+        wide[f"OddsWideInfo{slot}OddsLow"] = odds("wide_low", pair, 5)
+        wide[f"OddsWideInfo{slot}OddsHigh"] = odds("wide_high", pair, 5)
+    trio = [
+        {
+            **key,
+            "OddsSanrenInfoKumi": "".join(f"{horse:02d}" for horse in chosen),
+            "OddsSanrenInfoOdds": odds("trio", chosen, 6),
+        }
+        for chosen in combinations(numbers, 3)
+    ]
+    payout.update({f"{name}{i}": "0" for name in _HR_FLAGS for i in range(9)})
+    payout.update(
+        {f"HenkanUma{i}": str(int(i + 1 in numbers and i + 1 not in prices)) for i in range(28)}
+    )
+    raw = {"win": "PayTansyo", "quinella": "PayUmaren", "wide": "PayWide", "trio": "PaySanrenpuku"}
+    for pool, paid in paid_combinations(race).items():
+        for slot, horses in enumerate(paid):
+            code_name = "Umaban" if pool == "win" else "Kumi"
+            payout[f"{raw[pool]}{slot}{code_name}"] = "".join(f"{horse:02d}" for horse in horses)
+            tens = (
+                round(prices[horses[0]] * 10)
+                if pool == "win"
+                else tenths("wide_low" if pool == "wide" else pool, horses)
+            )
+            payout[f"{raw[pool]}{slot}Pay"] = f"{tens * 10:09d}"
+    return {
+        "NL_O2_ODDS_UMAREN": [quinella],
+        "NL_O3_ODDS_WIDE": [wide],
+        "NL_O5_ODDS_SANREN": [status],
+        "NL_O5_OddsSanrenInfo": trio,
+        "NL_HR_PAY": [payout],
+    }
+
+
+def _whole(value: str | None) -> int:
+    """Return a digit-only field as a number, and any other mark as zero."""
+    return int(value) if value and value.isdigit() else 0
+
+
+def result_tables(races: Sequence[RawRace]) -> dict[str, pa.Table]:
+    """Return the raw result tables of several races."""
+    rows = [result_rows(race) for race in races]
+    return {
+        name: table_of([row for race in rows for row in race[name]], columns)
+        for name, columns in RESULT_COLUMNS.items()
+    }
+
+
+def results(races: Sequence[RawRace]) -> CombinationResults:
+    """Decode the results of several races."""
+    return decode_combination_results(result_tables(races))
 
 
 def small_world() -> RawWorld:
@@ -455,8 +577,8 @@ def decoded(
 def quotes(race: RawRace) -> tuple[source.WinPlaceQuotes, source.QuinellaQuotes]:
     """Decode the publications of one race."""
     return (
-        source.decode_win_place(_table(race.o1, source.WIN_PLACE_COLUMNS)),
-        source.decode_quinella(_table(race.o2, source.QUINELLA_COLUMNS)),
+        source.decode_win_place(table_of(race.o1, source.WIN_PLACE_COLUMNS)),
+        source.decode_quinella(table_of(race.o2, source.QUINELLA_COLUMNS)),
     )
 
 
@@ -473,7 +595,8 @@ def _workout_columns(spec: contract.WorkoutSpec) -> tuple[str, ...]:
     return (*source.WORKOUT_KEY_COLUMNS, spec.total_column, spec.last_column)
 
 
-def _table(rows: Sequence[Mapping[str, str | None]], columns: Sequence[str]) -> pa.Table:
+def table_of(rows: Sequence[Mapping[str, str | None]], columns: Sequence[str]) -> pa.Table:
+    """Return raw rows as a nullable-string table; a column that no row names is null."""
     return pa.table(
         {name: pa.array([row.get(name) for row in rows], pa.string()) for name in columns}
     )

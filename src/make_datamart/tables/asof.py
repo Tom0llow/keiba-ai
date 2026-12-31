@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -23,6 +23,8 @@ from data.loader.file_hash import file_sha256
 from data.loader.read_parquet import read_parquet
 from data.saver.write_json import write_json
 from data.saver.write_parquet import write_parquet
+from make_datamart.combination_results import PAYOUT_STATUSES
+from make_features.asof_history.combinations import runner_pairs, runner_trios
 from make_features.asof_history.contract import (
     ASOF_COLUMNS,
     FREEZE_OFFSET_MINUTES,
@@ -31,7 +33,7 @@ from make_features.asof_history.contract import (
     contract_metadata,
     contract_sha256,
 )
-from make_features.asof_history.history import first_usable_day
+from make_features.asof_history.history import IntArray, first_usable_day
 
 TIMESTAMP = pa.timestamp("us", tz="UTC")
 KEY_FIELDS = (
@@ -61,16 +63,46 @@ LABEL_SCHEMA = pa.schema(
         pa.field("label_usable_after", TIMESTAMP, nullable=False),
     ]
 )
+# One row per race. Lists follow the runners in horse-number order: one value per runner,
+# or per pair or triple in ``combinations`` order.
+QUINELLA_SCHEMA = pa.schema(
+    [
+        pa.field("race_id", pa.string(), nullable=False),
+        pa.field("quinella_published_at", TIMESTAMP),
+        pa.field("odds", pa.list_(pa.float32()), nullable=False),
+    ]
+)
+FINAL_ODDS_COLUMNS = (
+    "final_quinella_odds",
+    "final_wide_low",
+    "final_wide_high",
+    "final_trio_odds",
+)
+PAYOUT_COLUMNS = ("win_payouts", "quinella_payouts", "wide_payouts", "trio_payouts")
+COMBINATION_SCHEMA = pa.schema(
+    [
+        pa.field("race_id", pa.string(), nullable=False),
+        pa.field("payout_status", pa.string(), nullable=False),
+        pa.field("unlisted_payouts", pa.int16(), nullable=False),
+        *(pa.field(name, pa.list_(pa.float32()), nullable=False) for name in FINAL_ODDS_COLUMNS),
+        *(pa.field(name, pa.list_(pa.float64())) for name in PAYOUT_COLUMNS),
+    ]
+)
 
 
 @dataclass(frozen=True)
 class AsofYear:
-    """Hold one year's tables in (freeze_at, race_id, horse_number) order, and its holds."""
+    """Hold one year's tables in (freeze_at, race_id, horse_number) order, and its holds.
+
+    ``quinella`` is known at freeze; ``labels`` and ``combinations`` hold results.
+    """
 
     year: int
     rows: pa.Table
     races: pa.Table
     labels: pa.Table
+    quinella: pa.Table
+    combinations: pa.Table
     held: tuple[dict[str, str], ...]
 
 
@@ -78,8 +110,9 @@ _DAY = 86_400_000_000
 _JST_OFFSET = 9 * 3_600_000_000
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
 _FORMAT = "asof_history_datamart"
-# Version 2 added quote_cutoff_minutes; no reader of version 1 exists (ADR-060 Amendment 1).
-_FORMAT_VERSION = 2
+# Version 2 added quote_cutoff_minutes (ADR-060 Amendment 1), version 3 the combination files
+# (Amendment 2). No reader of an older version exists.
+_FORMAT_VERSION = 3
 _MANIFEST_KEYS = frozenset(
     {
         "format",
@@ -96,9 +129,21 @@ _MANIFEST_KEYS = frozenset(
         "provenance",
     }
 )
-_PARTITION_KEYS = frozenset({"year", "rows", "races", "labels"})
-_FILES = {"rows": "part-0.parquet", "races": "races.parquet", "labels": "labels.parquet"}
-_SCHEMAS = {"rows": ROW_SCHEMA, "races": RACE_SCHEMA, "labels": LABEL_SCHEMA}
+_FILES = {
+    "rows": "part-0.parquet",
+    "races": "races.parquet",
+    "labels": "labels.parquet",
+    "quinella": "quinella.parquet",
+    "combinations": "combinations.parquet",
+}
+_SCHEMAS = {
+    "rows": ROW_SCHEMA,
+    "races": RACE_SCHEMA,
+    "labels": LABEL_SCHEMA,
+    "quinella": QUINELLA_SCHEMA,
+    "combinations": COMBINATION_SCHEMA,
+}
+_PARTITION_KEYS = frozenset({"year", *_FILES})
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _HELD_KEYS = {"race_id", "stage", "reason"}
 
@@ -128,13 +173,19 @@ class AsofDatamartWriter:
         self._held: list[Mapping[str, str]] = []
 
     def write_year(self, year: AsofYear) -> None:
-        """Write one year's three files; an empty year is written too."""
+        """Write one year's files; an empty year is written too."""
         if self._partitions and cast(int, self._partitions[-1]["year"]) >= year.year:
             raise ValueError("as-of datamart partitions must be written in year order")
         directory = self._path / f"year={year.year}"
         directory.mkdir()
         entry: dict[str, object] = {"year": year.year}
-        for kind, table in (("rows", year.rows), ("races", year.races), ("labels", year.labels)):
+        for kind, table in (
+            ("rows", year.rows),
+            ("races", year.races),
+            ("labels", year.labels),
+            ("quinella", year.quinella),
+            ("combinations", year.combinations),
+        ):
             if not table.schema.equals(_SCHEMAS[kind]):
                 raise ValueError(f"as-of datamart {kind} schema differs from the format")
             path = directory / _FILES[kind]
@@ -164,12 +215,15 @@ class AsofDatamartWriter:
         cutoff = cast(int, manifest["quote_cutoff_minutes"])
         for partition in self._partitions:
             years = [cast(int, partition["year"])]
-            read_asof_features(
-                self._path, manifest_sha256=identity, years=years, quote_cutoff_minutes=cutoff
-            )
-            read_asof_labels(
-                self._path, manifest_sha256=identity, years=years, quote_cutoff_minutes=cutoff
-            )
+            for reader in (
+                read_asof_features,
+                read_asof_labels,
+                read_asof_quinella,
+                read_asof_combination_results,
+            ):
+                reader(
+                    self._path, manifest_sha256=identity, years=years, quote_cutoff_minutes=cutoff
+                )
         return identity
 
 
@@ -243,6 +297,46 @@ def read_asof_labels(
                 raise ValueError(f"as-of datamart {year}: labels do not match rows")
         _check_labels(year, labels)
         tables.append(labels)
+    return pa.concat_tables(tables)
+
+
+def read_asof_quinella(
+    path: Path,
+    *,
+    manifest_sha256: str,
+    years: Sequence[int] | None = None,
+    quote_cutoff_minutes: int = FREEZE_OFFSET_MINUTES,
+) -> pa.Table:
+    """Read the freeze-time quinella odds of the chosen years, race by race; never a result."""
+    manifest = _read_manifest(path, manifest_sha256, quote_cutoff_minutes)
+    tables = []
+    for partition in _partitions(manifest, years):
+        quinella = _read_file(path, partition, "quinella")
+        races = _read_file(path, partition, "races")
+        _check_quinella(cast(int, partition["year"]), quinella, races, manifest)
+        tables.append(quinella)
+    return pa.concat_tables(tables)
+
+
+def read_asof_combination_results(
+    path: Path,
+    *,
+    manifest_sha256: str,
+    years: Sequence[int] | None = None,
+    quote_cutoff_minutes: int = FREEZE_OFFSET_MINUTES,
+) -> pa.Table:
+    """Read the final odds and payouts of the chosen years, race by race.
+
+    A combination without a payout lost, unless one of its horses has ``started`` false in
+    the labels: then the stake was refunded.
+    """
+    manifest = _read_manifest(path, manifest_sha256, quote_cutoff_minutes)
+    tables = []
+    for partition in _partitions(manifest, years):
+        combinations = _read_file(path, partition, "combinations")
+        races = _read_file(path, partition, "races")
+        _check_combinations(cast(int, partition["year"]), combinations, races)
+        tables.append(combinations)
     return pa.concat_tables(tables)
 
 
@@ -339,6 +433,82 @@ def _check_labels(year: int, labels: pa.Table) -> None:
     winners = labels.filter(pc.equal(labels["finish_position"], 1))["race_id"]
     if set(winners.to_pylist()) != set(labels["race_id"].to_pylist()):
         raise ValueError(f"as-of datamart {year}: a race has no winner")
+
+
+def _check_quinella(
+    year: int, quinella: pa.Table, races: pa.Table, manifest: Mapping[str, object]
+) -> None:
+    """Require one priced or missing pair of runners each, published before the cutoff."""
+    pairs = _counts(len(runner_pairs(size)[0]) for size in _race_sizes(year, quinella, races))
+    odds = quinella["odds"]
+    _check_lists(year, odds, "odds", pairs, floor=0.0)
+    published = quinella["quinella_published_at"]
+    start = races["scheduled_start_at"].cast(pa.int64()).to_numpy()
+    cutoff = cast(int, manifest["quote_cutoff_minutes"]) * 60_000_000
+    known = published.is_valid().to_numpy()
+    if np.any((published.cast(pa.int64()).fill_null(0).to_numpy() > start - cutoff) & known):
+        raise ValueError(f"as-of datamart {year}: a quinella was published after the cutoff")
+    priced = np.repeat(known, pairs)
+    if np.any(~priced & pc.list_flatten(odds).is_valid().to_numpy()):
+        raise ValueError(f"as-of datamart {year}: quinella odds have no publication")
+
+
+def _check_combinations(year: int, combinations: pa.Table, races: pa.Table) -> None:
+    """Require complete lists, ordered wide bounds, and payouts exactly in settled races."""
+    sizes = _race_sizes(year, combinations, races)
+    pairs = _counts(len(runner_pairs(size)[0]) for size in sizes)
+    trios = _counts(len(runner_trios(size)[0]) for size in sizes)
+    status = combinations["payout_status"].to_pylist()
+    if set(status) - set(PAYOUT_STATUSES):
+        raise ValueError(f"as-of datamart {year}: a payout status is unknown")
+    for name, lengths in zip(FINAL_ODDS_COLUMNS, (pairs, pairs, pairs, trios), strict=True):
+        _check_lists(year, combinations[name], name, lengths, floor=0.0)
+    low, high = (
+        pc.list_flatten(combinations[name]).to_numpy()
+        for name in ("final_wide_low", "final_wide_high")
+    )
+    if np.any(low > high):
+        raise ValueError(f"as-of datamart {year}: wide odds have crossed bounds")
+    final = np.array([value == "final" for value in status], dtype=np.bool_)
+    runners = _counts(sizes)
+    for name, lengths in zip(PAYOUT_COLUMNS, (runners, pairs, pairs, trios), strict=True):
+        column = combinations[name]
+        if not np.array_equal(column.is_valid().to_numpy(), final):
+            raise ValueError(f"as-of datamart {year}: {name} do not follow the payout status")
+        _check_lists(year, column, name, np.where(final, lengths, 0), floor=None)
+    winners = combinations["win_payouts"].to_pylist()
+    unlisted = combinations["unlisted_payouts"].to_numpy()
+    if np.any(unlisted < 0) or any(
+        settled and not any(paid) and not outside
+        for settled, paid, outside in zip(final.tolist(), winners, unlisted.tolist(), strict=True)
+    ):
+        raise ValueError(f"as-of datamart {year}: a settled race paid no winner")
+
+
+def _race_sizes(year: int, table: pa.Table, races: pa.Table) -> list[int]:
+    if not table["race_id"].equals(races["race_id"]):
+        raise ValueError(f"as-of datamart {year}: combinations do not match races")
+    return cast(list[int], races["runner_count"].to_pylist())
+
+
+def _counts(values: Iterable[int]) -> IntArray:
+    """Return counts as integers, also for a year without a race."""
+    return np.array(list(values), dtype=np.int64)
+
+
+def _check_lists(
+    year: int, column: pa.ChunkedArray, name: str, lengths: IntArray, *, floor: float | None
+) -> None:
+    """Require one finite value per combination; odds may be missing and exceed ``floor``."""
+    actual = pc.fill_null(pc.list_value_length(column), 0).to_numpy()
+    if not np.array_equal(actual, lengths):
+        raise ValueError(f"as-of datamart {year}: {name} must hold one value per combination")
+    values = pc.list_flatten(column)
+    if floor is None and values.null_count:
+        raise ValueError(f"as-of datamart {year}: {name} miss a payout")
+    known = values.drop_null().to_numpy()
+    if np.any(~np.isfinite(known)) or np.any(known < 0 if floor is None else known <= floor):
+        raise ValueError(f"as-of datamart {year}: {name} hold an invalid value")
 
 
 def _epoch_day(race_id: str) -> int:

@@ -1,0 +1,44 @@
+# Predict the final quinella, wide and trio odds year by year, out of sample. The definition is
+# fixed (ADR-064): do not tune it here. Pass the inputs with --override.
+stage_predictions_path: ???
+stage_predictions_manifest_sha256: ???
+# The datamart that the stage predictions were made from.
+datamart_path: ???
+datamart_manifest_sha256: ???
+# Optional: the older-quote datamart of the same stage predictions.
+delayed_datamart_path: null
+delayed_datamart_manifest_sha256: null
+# Purchase years run from the first year with place models to last_year, whose results stay
+# closed. While developing, pass last_year=2020: the payout ratios of a later purchase year
+# reveal how well 2021-2024 were predicted, and those years are scored once (ADR-064).
+last_year: 2025
+# Purchase year Y trains on the training_years years up to Y-2 and stops early on Y-1.
+training_years: 4
+payout_ratio_bands: 6
+trio_blend_years: 3
+quinella:
+  lightgbm: &trees
+    learning_rate: 0.06
+    num_leaves: 63
+    min_data_in_leaf: 1000
+    feature_fraction: 0.6
+    bagging_fraction: 0.7
+    bagging_freq: 1
+    num_threads: 8
+    seed: 0
+    deterministic: true
+    force_col_wise: true
+  num_boost_round: 900
+  early_stopping_rounds: 40
+  max_rows_per_year: null
+wide:
+  lightgbm: *trees
+  num_boost_round: 900
+  early_stopping_rounds: 40
+  max_rows_per_year: null
+trio:
+  lightgbm: *trees
+  num_boost_round: 900
+  early_stopping_rounds: 40
+  # A year has about 1.4 million priced trios; the sample keeps the training time down.
+  max_rows_per_year: 900000

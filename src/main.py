@@ -4,6 +4,10 @@ import typer
 
 from cli.asof_datamart import datamart_build_asof
 from cli.betting_backtest import model_backtest_betting, model_fit_betting_estimator
+from cli.combination_odds import (
+    model_evaluate_combination_odds,
+    model_predict_combination_odds_yearly,
+)
 from cli.experiment_tracking import model_track_report
 from cli.final_odds_evaluation import model_evaluate_final_odds
 from cli.jra_van_retriever import main
@@ -81,6 +85,8 @@ model_app.command("track-report")(model_track_report)
 model_app.command("compare-pl-variants")(model_compare_pl_variants)
 model_app.command("predict-stages-yearly")(model_predict_stages_yearly)
 model_app.command("evaluate-stages")(model_evaluate_stages)
+model_app.command("predict-combination-odds-yearly")(model_predict_combination_odds_yearly)
+model_app.command("evaluate-combination-odds")(model_evaluate_combination_odds)
 datamart_app.command("build")(datamart_build)
 datamart_app.command("build-reference")(datamart_build_reference)
 datamart_app.command("build-reference-prediction")(datamart_build_reference_prediction)
